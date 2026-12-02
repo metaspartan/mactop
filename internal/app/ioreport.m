@@ -209,6 +209,10 @@ static int g_all_temp_sensor_count = 0;
 static int g_expected_ecores = 0;
 static int g_expected_pcores = 0;
 static int g_expected_scores = 0;
+// Whether samples read the full temperature sensor list: every SMC "T" key and
+// the NVMe / NAND temperatures. Only the fan layout, Prometheus and headless
+// output show it. Set from Go via setWantAllTemps; on by default.
+static int g_wantAllTemps = 1;
 // Set when AMC/DCS direct counters can be trusted. When true, a zero DCS sample
 // is valid and must not be replaced with the power estimate.
 static int g_direct_dram_bw_available = 0;
@@ -223,6 +227,10 @@ void setExpectedCoreCounts(int eCores, int pCores, int sCores) {
   g_expected_ecores = eCores;
   g_expected_pcores = pCores;
   g_expected_scores = sCores;
+}
+
+void setWantAllTemps(int want) {
+  g_wantAllTemps = want;
 }
 
 // Cached IOHIDEventSystemClient — creating one is expensive (~2-5ms IPC to hidd).
@@ -2706,6 +2714,20 @@ static int readHIDCoreTempSensors(temp_sensor_t *out, int maxSensors,
     CFStringGetCString(productRef, product, sizeof(product),
                        kCFStringEncodingUTF8);
 
+    // Copy the event (an IPC to hidd) only for the sensors used below: CPU
+    // cores, GPU and NAND. Every other HID temperature service was read and
+    // then dropped on each tick.
+    int isCoreOrGpu = strstr(product, "eACC") != NULL ||
+                      strstr(product, "sACC") != NULL ||
+                      strstr(product, "pACC") != NULL ||
+                      strstr(product, "mACC") != NULL ||
+                      strstr(product, "GPU") != NULL;
+    int isNand = strstr(product, "NAND") != NULL && strstr(product, "temp") != NULL;
+    if (!isCoreOrGpu && !isNand) {
+      CFRelease(productRef);
+      continue;
+    }
+
     IOHIDEventRef event = IOHIDServiceClientCopyEvent(
         service, kIOHIDEventTypeTemperature, 0, 0);
     if (event == NULL) {
@@ -4078,6 +4100,20 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   int refreshSlowSensors = (smcTempTick % 5 == 0);  // Refresh every 5th tick
   smcTempTick++;
 
+  // Steps 4 and 5 build only the full sensor list. Every key is an SMC round
+  // trip: on an M4 Max this loop was over a third of mactop's sampling time
+  // while the other layouts showed just the CPU/GPU averages read below.
+  // When the list is shown again, refresh the slow sensors at once instead of
+  // showing values from before the switch.
+  static int prevFullTempList = 0;
+  int fullTempList = g_wantAllTemps;
+  if (!fullTempList) {
+    refreshSlowSensors = 0;
+  } else if (!prevFullTempList) {
+    refreshSlowSensors = 1;
+  }
+  prevFullTempList = fullTempList;
+
   if (refreshSlowSensors) {
     readNVMeSMARTTemps();
   }
@@ -4164,7 +4200,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   // Tiered caching: slow-changing sensors (Ambient, Board, SSD, VRM, etc.)
   // are only read from SMC every 5th tick to reduce IPC overhead.
 
-  for (int i = 0; i < g_all_temp_sensor_count && validSensorCount < 512; i++) {
+  for (int i = 0; fullTempList && i < g_all_temp_sensor_count && validSensorCount < 512; i++) {
     char k1 = g_all_temp_sensors[i].key[1];
 
     // Check if this SMC key's category is already covered by HID
@@ -4206,7 +4242,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
 
   // Step 5: Append NVMe SMART temperatures.
   // Uses the same slow-sensor tick as SMC environmental sensors.
-  for (int i = 0; i < g_nvme_temp_count && validSensorCount < 512; i++) {
+  for (int i = 0; fullTempList && i < g_nvme_temp_count && validSensorCount < 512; i++) {
     metrics.temps[validSensorCount++] = g_nvme_temps[i];
   }
 
