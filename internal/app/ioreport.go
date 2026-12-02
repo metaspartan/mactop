@@ -107,6 +107,7 @@ extern void dumpAllSMCTemps(void);
 extern void dumpSMCPowerKeys(void);
 extern void dumpIOReportDebug(void);
 extern void setExpectedCoreCounts(int eCores, int pCores, int sCores);
+extern void setWantAllTemps(int want);
 int setFanForceTest(int enabled);
 int setFanMode(int fanIndex, int mode);
 int setFanTarget(int fanIndex, int rpm);
@@ -213,6 +214,16 @@ func aneClusterActiveSlice(pm C.PowerMetrics) (int, []float64) {
 		}
 	}
 	return count, active
+}
+
+// setFullTempList tells the sampler whether the next samples read the full
+// temperature sensor list (every SMC key, NVMe, NAND), see wantAllTemps.
+func setFullTempList(want bool) {
+	flag := C.int(0)
+	if want {
+		flag = 1
+	}
+	C.setWantAllTemps(flag)
 }
 
 func sampleSocMetrics(durationMs int) SocMetrics {
