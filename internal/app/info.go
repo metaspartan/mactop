@@ -143,7 +143,7 @@ func buildInfoLines(themeColor string) []string {
 
 	infoLines = insertANEClusterLine(infoLines, formatLine)
 
-	if bat := GetBatteryInfo(); bat.Displayable() {
+	if bat := cachedBatteryInfo(); bat.Displayable() {
 		infoLines = append(infoLines, formatLine(i18n.T("Info_Battery"), fmt.Sprintf(i18n.T("Info_BatteryValue"), *bat.Percent, batteryStateLabel(bat))))
 	}
 
