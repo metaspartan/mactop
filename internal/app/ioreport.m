@@ -1696,6 +1696,9 @@ typedef struct {
   int eClusterFreqMHz;
   int pClusterFreqMHz;
   int sClusterFreqMHz;
+  int eClusterMaxFreqMHz;
+  int pClusterMaxFreqMHz;
+  int sClusterMaxFreqMHz;
   float socTemp;
   float cpuTemp;
   float gpuTemp;
@@ -3308,6 +3311,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   // (PCPU may appear before MCPU0/MCPU1).
   double eClusterActive = 0, pClusterActive = 0, sClusterActive = 0;
   int eClusterFreq = 0, pClusterFreq = 0, sClusterFreq = 0;
+  // Top DVFS frequency of each cluster, taken from the same state list
+  // (and therefore the same table) the average frequency is computed from.
+  int eClusterMaxFreq = 0, sClusterMaxFreq = 0, mClusterTopFreq = 0,
+      pcpuMaxFreq = 0;
   // M-cluster (M5+) accumulators
   double mClusterActiveSum = 0;
   int mClusterFreqMax = 0;
@@ -3501,6 +3508,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
           int64_t totalTime = 0;
           int64_t activeTime = 0;
           double weightedFreq = 0;
+          int chanMaxFreq = 0;
 
           for (int32_t s = 0; s < stateCount; s++) {
             int64_t residency = IOReportStateGetResidency(item, s);
@@ -3552,6 +3560,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
                   }
                 }
 
+                if (freq > chanMaxFreq) {
+                  chanMaxFreq = freq;
+                }
+
                 // Sanity check freq (usually > 300MHz)
                 if (freq > 0) {
                   weightedFreq += (double)freq * residency;
@@ -3573,6 +3585,9 @@ PowerMetrics samplePowerMetrics(int durationMs) {
               if (avgFreq > eClusterFreq) {
                 eClusterFreq = avgFreq;
               }
+              if (chanMaxFreq > eClusterMaxFreq) {
+                eClusterMaxFreq = chanMaxFreq;
+              }
               if (activePercent > eClusterActive) {
                 eClusterActive = activePercent;
               }
@@ -3583,12 +3598,18 @@ PowerMetrics samplePowerMetrics(int durationMs) {
               if (avgFreq > mClusterFreqMax) {
                 mClusterFreqMax = avgFreq;
               }
+              if (chanMaxFreq > mClusterTopFreq) {
+                mClusterTopFreq = chanMaxFreq;
+              }
             } else if (isPCluster) {
               // PCPU — on M1-M4 this is the Performance cluster,
               // on M5+ this is the Super cluster. Take max across clusters
               // (multi-die chips have P0, P1, P2, P3).
               if (avgFreq > pcpuFreq) {
                 pcpuFreq = avgFreq;
+              }
+              if (chanMaxFreq > pcpuMaxFreq) {
+                pcpuMaxFreq = chanMaxFreq;
               }
               if (activePercent > pcpuActive) {
                 pcpuActive = activePercent;
@@ -3597,6 +3618,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
             } else if (isSCluster) {
               sClusterActive = activePercent;
               sClusterFreq = avgFreq;
+              sClusterMaxFreq = chanMaxFreq;
             }
           }
         }
@@ -3817,26 +3839,32 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   // On M1-M4 chips (mClusterCount == 0): PCPU = Performance (pCluster), ECPU = Efficiency (eCluster).
   metrics.eClusterActive = eClusterActive;
   metrics.eClusterFreqMHz = eClusterFreq;
+  metrics.eClusterMaxFreqMHz = eClusterMaxFreq;
 
   if (mClusterCount > 0) {
     // M5+ chip: MCPU average -> pCluster, PCPU -> sCluster
     metrics.pClusterActive = mClusterActiveSum / mClusterCount;
     metrics.pClusterFreqMHz = mClusterFreqMax;
+    metrics.pClusterMaxFreqMHz = mClusterTopFreq;
     if (hasPCPU) {
       metrics.sClusterActive = pcpuActive;
       metrics.sClusterFreqMHz = pcpuFreq;
+      metrics.sClusterMaxFreqMHz = pcpuMaxFreq;
     } else {
       metrics.sClusterActive = sClusterActive;
       metrics.sClusterFreqMHz = sClusterFreq;
+      metrics.sClusterMaxFreqMHz = sClusterMaxFreq;
     }
   } else {
     // M1-M4: PCPU -> pCluster, SCPU -> sCluster (if present)
     if (hasPCPU) {
       metrics.pClusterActive = pcpuActive;
       metrics.pClusterFreqMHz = pcpuFreq;
+      metrics.pClusterMaxFreqMHz = pcpuMaxFreq;
     }
     metrics.sClusterActive = sClusterActive;
     metrics.sClusterFreqMHz = sClusterFreq;
+    metrics.sClusterMaxFreqMHz = sClusterMaxFreq;
   }
 
   // Prefer whole-CPU energy totals; fall back to the sum of cluster-type
