@@ -78,6 +78,9 @@ typedef struct {
     int eClusterFreqMHz;
     int pClusterFreqMHz;
     int sClusterFreqMHz;
+    int eClusterMaxFreqMHz;
+    int pClusterMaxFreqMHz;
+    int sClusterMaxFreqMHz;
     float socTemp;
     float cpuTemp;
     float gpuTemp;
@@ -162,6 +165,9 @@ type SocMetrics struct {
 	EClusterFreqMHz int32   `json:"e_cluster_freq_mhz"`
 	PClusterFreqMHz int32   `json:"p_cluster_freq_mhz"`
 	SClusterFreqMHz int32   `json:"s_cluster_freq_mhz,omitempty"`
+	EClusterMaxMHz  int32   `json:"e_cluster_max_freq_mhz,omitempty"`
+	PClusterMaxMHz  int32   `json:"p_cluster_max_freq_mhz,omitempty"`
+	SClusterMaxMHz  int32   `json:"s_cluster_max_freq_mhz,omitempty"`
 	SocTemp         float32 `json:"soc_temp"`
 	CPUTemp         float32 `json:"cpu_temp"`
 	GPUTemp         float32 `json:"gpu_temp"`
@@ -308,6 +314,9 @@ func sampleSocMetrics(durationMs int) SocMetrics {
 		EClusterFreqMHz:  int32(pm.eClusterFreqMHz),
 		PClusterFreqMHz:  int32(pm.pClusterFreqMHz),
 		SClusterFreqMHz:  int32(pm.sClusterFreqMHz),
+		EClusterMaxMHz:   int32(pm.eClusterMaxFreqMHz),
+		PClusterMaxMHz:   int32(pm.pClusterMaxFreqMHz),
+		SClusterMaxMHz:   int32(pm.sClusterMaxFreqMHz),
 		SocTemp:          float32(pm.socTemp),
 		CPUTemp:          float32(pm.cpuTemp),
 		GPUTemp:          float32(pm.gpuTemp),
