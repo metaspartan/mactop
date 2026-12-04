@@ -44,7 +44,6 @@ type CustomThemeConfig struct {
 
 // MenuBarConfig controls the appearance of the --menubar status item
 type MenuBarConfig struct {
-	StatusBarWidth  int    `json:"status_bar_width,omitempty"`  // Width of each bar in status bar (px, default: 24)
 	StatusBarHeight int    `json:"status_bar_height,omitempty"` // Height/thickness of status bar (px, default: 18)
 	SparklineWidth  int    `json:"sparkline_width,omitempty"`   // Width of sparkline graphs in dropdown (px, default: 300)
 	SparklineHeight int    `json:"sparkline_height,omitempty"`  // Height of sparkline graphs in dropdown (px, default: 40)
@@ -114,7 +113,6 @@ const defaultMenuBarItemSpacing = 6
 // loadMenuBarConfig returns the menu bar config with defaults applied
 func loadMenuBarConfig() MenuBarConfig {
 	cfg := MenuBarConfig{
-		StatusBarWidth:  24,
 		StatusBarHeight: 18,
 		SparklineWidth:  300,
 		SparklineHeight: 80,
@@ -125,7 +123,6 @@ func loadMenuBarConfig() MenuBarConfig {
 		return cfg
 	}
 	m := currentConfig.MenuBar
-	cfg.StatusBarWidth = intOrDefault(m.StatusBarWidth, cfg.StatusBarWidth)
 	cfg.StatusBarHeight = intOrDefault(m.StatusBarHeight, cfg.StatusBarHeight)
 	cfg.SparklineWidth = intOrDefault(m.SparklineWidth, cfg.SparklineWidth)
 	cfg.SparklineHeight = intOrDefault(m.SparklineHeight, cfg.SparklineHeight)

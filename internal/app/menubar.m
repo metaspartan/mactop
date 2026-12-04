@@ -60,7 +60,6 @@ typedef struct {
 
 // Config passed from Go
 typedef struct {
-  int status_bar_width;
   int status_bar_height;
   int sparkline_width;
   int sparkline_height;
@@ -85,7 +84,7 @@ typedef struct {
 } menubar_config_t;
 
 // Go callback for persisting settings
-extern void GoSaveMenuBarConfig(int statusBarWidth, int statusBarHeight,
+extern void GoSaveMenuBarConfig(int statusBarHeight,
                                 int sparklineWidth, int sparklineHeight,
                                 int showCPU, int showGPU, int showANE,
                                 int showMem, int showPower, int showPercent,
@@ -99,7 +98,6 @@ extern void GoSaveMenuBarConfig(int statusBarWidth, int statusBarHeight,
 
 // Global state
 static menubar_config_t g_config = {
-    .status_bar_width = 28,
     .status_bar_height = 18,
     .sparkline_width = 420,
     .sparkline_height = 80,
@@ -155,6 +153,14 @@ static void persistConfig(void);
 static void refreshAllMenuColors(void);
 static void layoutPanel(void);
 static void closePanel(void);
+
+// ---- Status item geometry ----
+// Bars have one fixed width. The per-core CPU bar is the exception: it gets a
+// column of fixed width per core, so its width follows the core count and
+// every core stays readable whatever the chip.
+static const CGFloat kStatusBarWidth = 16;
+static const CGFloat kCoreColumnW = 2;
+static const CGFloat kCoreColumnGap = 1;
 
 // ---- Panel geometry ----
 // The dropdown is a panel laid out in three columns of rows, a 2x2 grid of
@@ -532,8 +538,6 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSButton *coresCheck;
 @property(strong) NSButton *tempFansCheck;
 @property(strong) NSButton *systemColorsCheck;
-@property(strong) NSSlider *widthSlider;
-@property(strong) NSTextField *widthLabel;
 @property(strong) NSSlider *heightSlider;
 @property(strong) NSTextField *heightLabel;
 @property(strong) NSSlider *spacingSlider;
@@ -762,16 +766,6 @@ static NSString *settingsHeaderTitle(NSString *key) {
   [self addHeader:@"Menu_SectionSize" to:view atX:rightX y:y width:rightW];
   y += 26;
   NSTextField *value = nil;
-  _widthSlider = [self addSlider:@"Menu_StatusBarWidth"
-                              to:view
-                             atX:rightX
-                               y:y
-                           width:rightW
-                             min:16
-                             max:120
-                      valueLabel:&value];
-  _widthLabel = value;
-  y += sliderStep;
   _heightSlider = [self addSlider:@"Menu_StatusBarHeight"
                                to:view
                               atX:rightX
@@ -875,10 +869,6 @@ static NSString *settingsHeaderTitle(NSString *key) {
   _coresCheck.enabled = g_config.show_cpu != 0;
   [self syncColorWellsEnabled];
 
-  _widthSlider.integerValue = g_config.status_bar_width;
-  _widthLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.status_bar_width];
-
   _heightSlider.integerValue = g_config.status_bar_height;
   _heightLabel.stringValue =
       [NSString stringWithFormat:@"%d", g_config.status_bar_height];
@@ -939,10 +929,6 @@ static NSString *settingsHeaderTitle(NSString *key) {
 }
 
 - (void)sliderChanged:(id)sender {
-  g_config.status_bar_width = _widthSlider.intValue;
-  _widthLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.status_bar_width];
-
   g_config.status_bar_height = _heightSlider.intValue;
   _heightLabel.stringValue =
       [NSString stringWithFormat:@"%d", g_config.status_bar_height];
@@ -1118,8 +1104,7 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
   CGFloat bx = x + labelW;
 
   if (coreCount > 0) {
-    // Drop the 1px gap when columns would get thinner than the gap itself
-    CGFloat colGap = (barW / coreCount >= 3.0) ? 1.0 : 0.0;
+    CGFloat colGap = kCoreColumnGap;
     CGFloat colW = (barW - colGap * (coreCount - 1)) / coreCount;
     for (int i = 0; i < coreCount; i++) {
       CGFloat cx = bx + i * (colW + colGap);
@@ -1218,16 +1203,18 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   CGFloat barH = h - 10; // Scale bar thickness with height
   if (barH < 4)
     barH = 4;
-  CGFloat barW = (CGFloat)g_config.status_bar_width;
+  CGFloat barW = kStatusBarWidth;
   CGFloat labelW = fontSize + 4;
   CGFloat percentW = g_config.show_percent ? (fontSize * 3.5) : 0.0;
   CGFloat sectionW = labelW + barW + percentW;
 
-  // Split CPU bar: about twice as wide, and taller than the plain bars so
-  // the per-core columns have some vertical resolution.
+  // Split CPU bar: as wide as its cores need, and taller than the plain bars
+  // so the per-core columns have some vertical resolution.
   BOOL splitCores = g_config.show_cpu && g_config.show_cpu_cores &&
                     cores != NULL && coreCount > 0;
-  CGFloat cpuBarW = splitCores ? barW * 2 : barW;
+  CGFloat cpuBarW =
+      splitCores ? coreCount * kCoreColumnW + (coreCount - 1) * kCoreColumnGap
+                 : barW;
   CGFloat cpuBarH = splitCores ? MAX(barH, h - 6) : barH;
   CGFloat cpuSectionW = labelW + cpuBarW + percentW;
 
@@ -1485,7 +1472,7 @@ static void persistConfig(void) {
   dispatch_async(
       dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         GoSaveMenuBarConfig(
-            g_config.status_bar_width, g_config.status_bar_height,
+            g_config.status_bar_height,
             g_config.sparkline_width, g_config.sparkline_height,
             g_config.show_cpu, g_config.show_gpu, g_config.show_ane,
             g_config.show_memory, g_config.show_power, g_config.show_percent,
