@@ -1193,6 +1193,25 @@ static CGFloat barFillLength(double pct, CGFloat full) {
   return len < 1.0 ? 1.0 : len;
 }
 
+// The percentage beside a bar: a column exactly as wide as "100%", a little
+// way off the bar, and a hair of room after it so a full reading does not
+// touch the next section when the configured spacing is 0.
+static const CGFloat kPercentPadL = 3;
+static const CGFloat kPercentPadR = 2;
+static NSDictionary *percentAttrs(CGFloat fontSize) {
+  return @{
+    NSFontAttributeName :
+        [NSFont monospacedDigitSystemFontOfSize:fontSize
+                                         weight:NSFontWeightRegular],
+    NSForegroundColorAttributeName : statusTextColor()
+  };
+}
+static CGFloat percentColumnWidth(CGFloat fontSize) {
+  return kPercentPadL +
+         ceil([@"100%" sizeWithAttributes:percentAttrs(fontSize)].width) +
+         kPercentPadR;
+}
+
 // With coreCount > 0 the bar area is split into one column per core, each
 // filling bottom-up; pct is still what the percentage text shows.
 static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
@@ -1304,14 +1323,9 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
   }
 
   if (showPercent) {
-    NSFont *pf = [NSFont monospacedDigitSystemFontOfSize:fontSize
-                                                  weight:NSFontWeightRegular];
-    NSDictionary *pa = @{
-      NSFontAttributeName : pf,
-      NSForegroundColorAttributeName : statusTextColor()
-    };
+    NSDictionary *pa = percentAttrs(fontSize);
     NSString *pStr = [NSString stringWithFormat:@"%.0f%%", pct];
-    CGFloat px = bx + barW + 4;
+    CGFloat px = bx + barW + kPercentPadL;
     CGFloat py = barY + (barH - [pStr sizeWithAttributes:pa].height) / 2.0 - 1;
     [pStr drawAtPoint:NSMakePoint(px, py) withAttributes:pa];
   }
@@ -1353,7 +1367,8 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
     barH = 4;
   CGFloat barW = kStatusBarWidth;
   CGFloat labelW = fontSize + 4;
-  CGFloat percentW = g_config.show_percent ? (fontSize * 3.5) : 0.0;
+  CGFloat percentW =
+      g_config.show_percent ? percentColumnWidth(fontSize) : 0.0;
   CGFloat sectionW = labelW + barW + percentW;
 
   // Split CPU bar: as wide as its cores need, and taller than the plain bars
@@ -1369,14 +1384,16 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   NSDictionary *wattAttrs = nil;
 
   if (g_config.show_power) {
-    wattStr = [NSString stringWithFormat:@" %.1fW ", watts];
+    wattStr = [NSString stringWithFormat:@"%.1fW", watts];
     NSFont *pf = [NSFont monospacedDigitSystemFontOfSize:powerFontSize
                                                   weight:NSFontWeightMedium];
     wattAttrs = @{
       NSFontAttributeName : pf,
       NSForegroundColorAttributeName : statusTextColor()
     };
-    textW = [wattStr sizeWithAttributes:wattAttrs].width;
+    // The spacing between sections is the configured one; the text only
+    // keeps a hair of room on its left so it never touches a bar.
+    textW = 2 + ceil([wattStr sizeWithAttributes:wattAttrs].width);
   }
 
   // Temperature as one large number, with up to two fan speeds stacked in a
@@ -1386,11 +1403,10 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   int shownFans = fanRpm ? MIN(fanCount, 2) : 0;
   NSString *tempStr = nil;
   NSDictionary *tempAttrs = nil, *fanAttrs = nil;
-  CGFloat tempW = 0, fanW = 0, fanGap = 3, tempSectionW = 0;
-  // The numbers end flush at the right edge of the block, unlike the bars
-  // (percent column) and the wattage (padded string), so it needs its own
-  // breathing room before whatever comes next.
-  CGFloat tempPadR = 5;
+  CGFloat tempW = 0, fanW = 0, fanGap = 2, tempSectionW = 0;
+  // The numbers end flush at the right edge of the block, so it needs a
+  // little room of its own before whatever comes next.
+  CGFloat tempPadR = 3;
   if (showTempFans) {
     tempStr = temp > 0 ? [NSString stringWithFormat:@"%.0f°", temp] : @"--°";
     tempAttrs = @{
@@ -1512,7 +1528,8 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
     // Vertically center the text
     NSSize textSize = [wattStr sizeWithAttributes:wattAttrs];
     CGFloat ty = (h - textSize.height) / 2.0 - 1; // -1 optical adjustment
-    [wattStr drawAtPoint:NSMakePoint(x, ty) withAttributes:wattAttrs];
+    [wattStr drawAtPoint:NSMakePoint(x + textW - textSize.width, ty)
+          withAttributes:wattAttrs];
   }
 
   [img unlockFocus];
