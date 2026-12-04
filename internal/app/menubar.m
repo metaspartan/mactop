@@ -1977,7 +1977,8 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
 static NSArray<MactopRow *> *g_panelCpuSparks = nil;
 
 // One CPU cluster: its usage - effective or plain, as the option says - and
-// its clock. The cluster graphs share a scale: every clock is plotted
+// its clock. The title names the CPU: the graphs sit among those of the GPU
+// and the rest, where a bare cluster name does not say whose it is. The cluster graphs share a scale: every clock is plotted
 // against the top frequency of the fastest cluster, so the lines compare
 // across graphs, and only the last graph in the row draws the axis and the
 // legend.
@@ -1999,7 +2000,10 @@ static void drawClusterHistory(MactopChartView *view, NSSize size, int cluster,
               (effective ? SeriesClusterEffective : SeriesClusterPlain) +
                   cluster,
               clock ? SeriesClusterFreq + cluster : kNoSeries, cpuColor(),
-              chartTitle(titleKey).localizedUppercaseString,
+              [NSString
+                  stringWithFormat:@"%@ %@", localize(@"Menu_CPU"),
+                                   chartTitle(titleKey)
+                                       .localizedUppercaseString],
               chartTitle(effective ? @"Menu_Effective" : @"Menu_Usage"),
               chartTitle(@"Menu_Frequency"), scale);
 }
