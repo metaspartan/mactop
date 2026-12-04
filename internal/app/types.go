@@ -20,6 +20,7 @@ type CPUUsage struct {
 type CPUMetrics struct {
 	EClusterActive, EClusterFreqMHz, PClusterActive, PClusterFreqMHz int
 	SClusterActive, SClusterFreqMHz                                  int
+	EClusterMaxMHz, PClusterMaxMHz, SClusterMaxMHz                   int
 	ECores, PCores, SCores                                           []int
 	CoreMetrics                                                      map[string]int
 	ANEW, CPUW, GPUW, DRAMW, GPUSRAMW, PackageW, SystemW             float64
