@@ -1069,11 +1069,17 @@ static NSImage *barIcon(NSString *label, CGFloat pointSize) {
 // A second, lighter value drawn under a bar's solid fill: plain usage under
 // effective usage, so "busy but at a low clock" and "really at the limit" can
 // be told apart. pct < 0 means the bar has no second value.
+//
+// With area set the two values are drawn as one rectangle instead: its width
+// is plain usage and its height the clock ratio (effective / plain), so its
+// area is effective usage. Wide and low is busy at a low clock, narrow and
+// tall is short bursts at full clock.
 typedef struct {
   double pct;
   const double *cores;
+  BOOL area;
 } bar_base_t;
-static const bar_base_t kNoBarBase = {-1, NULL};
+static const bar_base_t kNoBarBase = {-1, NULL, NO};
 
 static CGFloat barFillLength(double pct, CGFloat full) {
   if (pct <= 0)
@@ -1158,6 +1164,22 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
                                         xRadius:2
                                         yRadius:2];
     [track fill];
+
+    if (base.area && base.pct >= 0) {
+      CGFloat areaW = barFillLength(base.pct, barW);
+      double ratio = base.pct > 0 ? pct / base.pct : 0;
+      CGFloat areaH = barFillLength(ratio * 100.0, barH);
+      if (areaW > 0 && areaH > 0) {
+        [NSGraphicsContext saveGraphicsState];
+        [track addClip];
+        [statusBarFillColor(color) set];
+        NSRectFillUsingOperation(NSMakeRect(bx, barY, areaW, areaH),
+                                 NSCompositingOperationSourceOver);
+        [NSGraphicsContext restoreGraphicsState];
+      }
+      fill = 0;
+      base.pct = -1;
+    }
 
     CGFloat baseFill = barFillLength(base.pct, barW);
     if (baseFill > 0) {
@@ -1340,12 +1362,12 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   if (g_config.show_cpu) {
     drawHBar(@"C", cpu, cpuColor(), x, (h - cpuBarH) / 2.0, cpuBarW, cpuBarH,
              g_config.show_percent, cores, splitCores ? coreCount : 0,
-             (bar_base_t){cpuBase, splitCores ? coresBase : NULL});
+             (bar_base_t){cpuBase, splitCores ? coresBase : NULL, NO});
     x += cpuSectionW + gap;
   }
   if (g_config.show_gpu) {
     drawHBar(@"G", gpu, gpuColor(), x, barY, barW, barH, g_config.show_percent,
-             NULL, 0, (bar_base_t){gpuBase, NULL});
+             NULL, 0, (bar_base_t){gpuBase, NULL, YES});
     x += sectionW + gap;
   }
   if (g_config.show_ane) {
