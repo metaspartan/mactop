@@ -1714,43 +1714,66 @@ static double historyValueAt(int series, double time) {
   return g_history[series][historySlot(0)];
 }
 
-// Line of one series over [end - window, end] inside `chart`, ending exactly
-// at the right edge at the interpolated current value. When there are more
-// samples than pixels they are reduced to the maximum per pixel-wide slice
-// of time; slices are aligned to absolute time so the reduction does not
-// shimmer as the graph scrolls.
-static NSBezierPath *historyPath(int series, double end, double window,
-                                 NSRect chart, double minVal, double maxVal,
-                                 NSPoint *head, CGFloat *firstX) {
-  NSBezierPath *path = [NSBezierPath bezierPath];
+// The points one series is drawn through.
+typedef struct {
+  int count;
+  double t[HISTORY_CAPACITY + 2];
+  double v[HISTORY_CAPACITY + 2];
+} history_line_t;
+
+static void historyLineAdd(history_line_t *line, double t, double v) {
+  if (line->count >= HISTORY_CAPACITY + 2)
+    return;
+  line->t[line->count] = t;
+  line->v[line->count] = v;
+  line->count++;
+}
+
+// Mean of a series over (from, to]; its value at `to` when no sample falls
+// in that span.
+static double historyMean(int series, double from, double to) {
+  double sum = 0;
+  int n = 0;
+  for (int i = g_historyCount - 1; i >= 0; i--) {
+    int slot = historySlot(i);
+    if (g_historyTime[slot] > to)
+      continue;
+    if (g_historyTime[slot] <= from)
+      break;
+    sum += g_history[series][slot];
+    n++;
+  }
+  return n > 0 ? sum / n : historyValueAt(series, to);
+}
+
+// Width in pixels of the span of time one point of a dense graph stands for.
+static const CGFloat kHistoryBucketPx = 3;
+
+// Points of one series over [end - window, end] for a plot `width` pixels
+// wide, ending exactly at `end`. While the samples are sparse each is a
+// point, and the line ends at the interpolated current value. Once there
+// are more samples than pixels, a long window turns every small swing into
+// a spike a pixel wide and the graph into noise, so the samples are averaged
+// over spans of time a few pixels wide and the line ends at the mean of the
+// last such span. The spans are aligned to absolute time, so a point does
+// not change as the graph scrolls.
+static void historyLine(int series, double end, double window, CGFloat width,
+                        history_line_t *line) {
+  line->count = 0;
+  if (g_historyCount == 0 || width <= 0)
+    return;
   double start = end - window;
-  double pxPerSec = chart.size.width / window;
-  double slice = window / chart.size.width;
   int inWindow = 0;
   for (int i = 0; i < g_historyCount; i++) {
     double t = g_historyTime[historySlot(i)];
     if (t >= start && t <= end)
       inWindow++;
   }
-  BOOL reduce = inWindow > chart.size.width * 1.5;
-  BOOL started = NO;
-  long sliceIndex = 0;
-  double sliceMax = 0;
-  BOOL sliceOpen = NO;
-  CGFloat x0 = NSMaxX(chart);
-
-  NSPoint (^pointAt)(double, double) = ^(double t, double v) {
-    return NSMakePoint(NSMaxX(chart) - (end - t) * pxPerSec,
-                       NSMinY(chart) +
-                           chartFraction(v, minVal, maxVal) * chart.size.height);
-  };
-  void (^add)(double, double) = ^(double t, double v) {
-    NSPoint point = pointAt(t, v);
-    if (path.elementCount == 0)
-      [path moveToPoint:point];
-    else
-      [path lineToPoint:point];
-  };
+  BOOL reduce = inWindow > width * 1.5;
+  double bucket = window / width * kHistoryBucketPx;
+  long bucketIndex = 0;
+  double bucketSum = 0;
+  int bucketCount = 0;
 
   for (int i = 0; i < g_historyCount; i++) {
     int slot = historySlot(i);
@@ -1763,50 +1786,64 @@ static NSBezierPath *historyPath(int series, double end, double window,
         g_historyTime[historySlot(i + 1)] < start)
       continue;
     double v = g_history[series][slot];
-    if (!started) {
-      started = YES;
-      x0 = MAX(NSMinX(chart), pointAt(t, v).x);
-    }
     if (!reduce) {
-      add(t, v);
+      historyLineAdd(line, t, v);
       continue;
     }
-    long index = (long)floor(t / slice);
-    if (sliceOpen && index != sliceIndex) {
-      add((sliceIndex + 0.5) * slice, sliceMax);
-      sliceOpen = NO;
+    long index = (long)floor(t / bucket);
+    if (bucketCount > 0 && index != bucketIndex) {
+      historyLineAdd(line, (bucketIndex + 0.5) * bucket,
+                     bucketSum / bucketCount);
+      bucketSum = 0;
+      bucketCount = 0;
     }
-    if (!sliceOpen) {
-      sliceOpen = YES;
-      sliceIndex = index;
-      sliceMax = v;
-    } else if (v > sliceMax) {
-      sliceMax = v;
-    }
+    bucketIndex = index;
+    bucketSum += v;
+    bucketCount++;
   }
-  if (sliceOpen)
-    add(MIN((sliceIndex + 0.5) * slice, end), sliceMax);
-
-  double current = historyValueAt(series, end);
-  NSPoint edge = pointAt(end, current);
-  if (started)
-    add(end, current);
-  if (head)
-    *head = edge;
-  if (firstX)
-    *firstX = x0;
-  return path;
+  // The span still filling gets no point of its own: its mean would jump
+  // about with every sample. The end of the line covers it instead.
+  historyLineAdd(line, end,
+                 reduce ? historyMean(series, end - bucket, end)
+                        : historyValueAt(series, end));
 }
 
-// Largest value of a series since `from`, never below `floor`.
-static double historyWindowMax(int series, double from, double floor) {
+// Largest value on a line since `from`, never below `floor`.
+static double historyLineMax(const history_line_t *line, double from,
+                             double floor) {
   double max = floor;
-  for (int i = 0; i < g_historyCount; i++) {
-    int slot = historySlot(i);
-    if (g_historyTime[slot] >= from && g_history[series][slot] > max)
-      max = g_history[series][slot];
+  for (int i = 0; i < line->count; i++) {
+    if (line->t[i] >= from && line->v[i] > max)
+      max = line->v[i];
   }
   return max;
+}
+
+// A line drawn inside `chart`, whose right edge is `end`. `head` is where
+// it ends, `firstX` where it starts.
+static NSBezierPath *historyLinePath(const history_line_t *line, double end,
+                                     double window, NSRect chart,
+                                     double minVal, double maxVal,
+                                     NSPoint *head, CGFloat *firstX) {
+  NSBezierPath *path = [NSBezierPath bezierPath];
+  double pxPerSec = chart.size.width / window;
+  NSPoint point = NSMakePoint(NSMaxX(chart), NSMinY(chart));
+  for (int i = 0; i < line->count; i++) {
+    point = NSMakePoint(NSMaxX(chart) - (end - line->t[i]) * pxPerSec,
+                        NSMinY(chart) +
+                            chartFraction(line->v[i], minVal, maxVal) *
+                                chart.size.height);
+    if (i == 0) {
+      [path moveToPoint:point];
+      if (firstX)
+        *firstX = MAX(NSMinX(chart), point.x);
+    } else {
+      [path lineToPoint:point];
+    }
+  }
+  if (head)
+    *head = point;
+  return path;
 }
 
 // Top of an automatic scale on its way from `shown` to `target`.
@@ -1841,6 +1878,13 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
   double window = historyWindowSeconds();
   double end = historyShownTime();
 
+  // The scales follow the lines as drawn, not the raw samples: a burst that
+  // averaging has flattened should not leave the scale towering over it.
+  static history_line_t points, points2;
+  historyLine(primary, end, window, chart.size.width, &points);
+  if (secondary != kNoSeries)
+    historyLine(secondary, end, window, chart.size.width, &points2);
+
   BOOL autoScale = scale.max <= 0;
   BOOL autoAlt = secondary != kNoSeries && scale.altFloor > 0;
   BOOL hasAlt = scale.altMax > scale.altMin || autoAlt;
@@ -1849,16 +1893,16 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
   double altMin = scale.altMin;
   double altMax = scale.altMax;
   if (autoScale) {
-    double target = historyWindowMax(primary, end - window, scale.floor);
+    double target = historyLineMax(&points, end - window, scale.floor);
     if (secondary != kNoSeries && !hasAlt)
-      target = historyWindowMax(secondary, end - window, target);
+      target = historyLineMax(&points2, end - window, target);
     view.shownMax = chartEasedMax(view.shownMax, target);
     maxVal = view.shownMax;
   }
   if (autoAlt) {
     view.shownAltMax = chartEasedMax(
         view.shownAltMax,
-        historyWindowMax(secondary, end - window, altMin + scale.altFloor));
+        historyLineMax(&points2, end - window, altMin + scale.altFloor));
     altMax = view.shownAltMax;
   }
 
@@ -1877,13 +1921,13 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
 
   NSPoint head = NSZeroPoint, head2 = NSZeroPoint;
   CGFloat firstX = NSMaxX(chart);
-  NSBezierPath *line = historyPath(primary, end, window, chart, minVal, maxVal,
-                                   &head, &firstX);
+  NSBezierPath *line = historyLinePath(&points, end, window, chart, minVal,
+                                       maxVal, &head, &firstX);
   NSBezierPath *line2 =
       secondary != kNoSeries
-          ? historyPath(secondary, end, window, chart,
-                        hasAlt ? altMin : minVal, hasAlt ? altMax : maxVal,
-                        &head2, NULL)
+          ? historyLinePath(&points2, end, window, chart,
+                            hasAlt ? altMin : minVal, hasAlt ? altMax : maxVal,
+                            &head2, NULL)
           : nil;
 
   [NSGraphicsContext saveGraphicsState];
