@@ -143,6 +143,7 @@ typedef enum {
   SeriesGPUFreq,
   SeriesANE,
   SeriesMem,
+  SeriesMemBW,
   SeriesNetIn,
   SeriesNetOut,
   SeriesDiskRead,
@@ -532,6 +533,8 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 // Top of an auto-scaled graph as currently shown; eased towards the real
 // maximum so the scale glides instead of snapping.
 @property(assign, nonatomic) double shownMax;
+// The same for the second scale, when that one is automatic.
+@property(assign, nonatomic) double shownAltMax;
 - (void)setCellWidth:(CGFloat)width;
 @end
 @implementation MactopChartView
@@ -1541,7 +1544,9 @@ static CGFloat chartFraction(double value, double min, double max) {
 // automatic: the largest value in view, never below `floor`. A second
 // scale, altMin..altMax in `altUnit`, is there when altMax > altMin: the
 // secondary series is then plotted against it instead, and it gets its own
-// column of labels on the axis. A `bare` graph is drawn without axis and
+// column of labels on the axis. With altFloor > 0 the second scale is
+// automatic too, from altMin to the largest value of the secondary series in
+// view, never below altFloor. A `bare` graph is drawn without axis and
 // legend: it sits in a row of graphs on one scale, and the last one in the
 // row carries both.
 typedef enum {
@@ -1549,8 +1554,10 @@ typedef enum {
   ChartUnitCelsius,
   ChartUnitThroughput,
   ChartUnitWatts,
-  ChartUnitFrequency
+  ChartUnitFrequency,
+  ChartUnitBandwidth
 } chart_unit_t;
+enum { ChartUnitCount = ChartUnitBandwidth + 1 };
 typedef struct {
   double min;
   double max;
@@ -1558,16 +1565,21 @@ typedef struct {
   chart_unit_t unit;
   double altMin;
   double altMax;
+  double altFloor;
   chart_unit_t altUnit;
   BOOL bare;
 } chart_scale_t;
 static const chart_scale_t kChartPercent = {
-    0, 100, 0, ChartUnitPercent, 0, 0, ChartUnitPercent, NO};
+    0, 100, 0, ChartUnitPercent, 0, 0, 0, ChartUnitPercent, NO};
 static const chart_scale_t kChartThroughput = {
-    0, 0, 1024, ChartUnitThroughput, 0, 0, ChartUnitPercent, NO};
+    0, 0, 1024, ChartUnitThroughput, 0, 0, 0, ChartUnitPercent, NO};
 // Power against its own automatic scale, temperature against a fixed one.
 static const chart_scale_t kChartWattsCelsius = {
-    0, 0, 5, ChartUnitWatts, 20, 110, ChartUnitCelsius, NO};
+    0, 0, 5, ChartUnitWatts, 20, 110, 0, ChartUnitCelsius, NO};
+// Memory in use in percent, memory bandwidth in GB/s against an automatic
+// scale: what it peaks at depends on the chip, from a few GB/s to hundreds.
+static const chart_scale_t kChartPercentBandwidth = {
+    0, 100, 0, ChartUnitPercent, 0, 0, 1, ChartUnitBandwidth, NO};
 
 // Top frequencies of the CPU clusters and of the GPU in MHz, from the
 // latest sample; 0 until known.
@@ -1598,6 +1610,10 @@ static NSString *chartAxisLabel(double value, chart_unit_t unit) {
     if (value >= 1000)
       return [NSString stringWithFormat:@"%.1f GHz", value / 1000.0];
     return [NSString stringWithFormat:@"%.0f MHz", value];
+  case ChartUnitBandwidth:
+    return [NSString
+        stringWithFormat:(value > 0 && value < 10) ? @"%.1f GB/s" : @"%.0f GB/s",
+                         value];
   }
   return @"";
 }
@@ -1615,6 +1631,8 @@ static NSString *chartWidestLabel(chart_unit_t unit) {
     return @"999.9 MB/s";
   case ChartUnitFrequency:
     return @"999 MHz";
+  case ChartUnitBandwidth:
+    return @"999 GB/s";
   }
   return @"";
 }
@@ -1629,13 +1647,14 @@ static CGFloat chartAltColumnX(NSDictionary *attrs, chart_unit_t unit) {
 }
 static CGFloat chartAxisWidth(NSDictionary *attrs) {
   CGFloat width = 0;
-  for (int unit = ChartUnitPercent; unit <= ChartUnitFrequency; unit++)
+  for (int unit = 0; unit < ChartUnitCount; unit++)
     width = MAX(width,
                 [chartWidestLabel(unit) sizeWithAttributes:attrs].width);
-  // The two pairs of scales that share an axis.
-  chart_unit_t pairs[2][2] = {{ChartUnitPercent, ChartUnitFrequency},
+  // The pairs of scales that share an axis.
+  chart_unit_t pairs[3][2] = {{ChartUnitPercent, ChartUnitFrequency},
+                              {ChartUnitPercent, ChartUnitBandwidth},
                               {ChartUnitWatts, ChartUnitCelsius}};
-  for (int i = 0; i < 2; i++)
+  for (int i = 0; i < 3; i++)
     width = MAX(width,
                 chartAltColumnX(attrs, pairs[i][0]) +
                     [chartWidestLabel(pairs[i][1]) sizeWithAttributes:attrs]
@@ -1777,6 +1796,24 @@ static NSBezierPath *historyPath(int series, double end, double window,
   return path;
 }
 
+// Largest value of a series since `from`, never below `floor`.
+static double historyWindowMax(int series, double from, double floor) {
+  double max = floor;
+  for (int i = 0; i < g_historyCount; i++) {
+    int slot = historySlot(i);
+    if (g_historyTime[slot] >= from && g_history[series][slot] > max)
+      max = g_history[series][slot];
+  }
+  return max;
+}
+
+// Top of an automatic scale on its way from `shown` to `target`.
+static double chartEasedMax(double shown, double target) {
+  if (shown <= 0 || fabs(target - shown) < target * 0.005)
+    return target;
+  return shown + (target - shown) * 0.2;
+}
+
 // One history graph. `secondary` is an optional second series drawn as a
 // dashed line with no fill; `legend` and `secondaryLegend` then name the two
 // next to a sample of each line. A dot marks the current value of each series
@@ -1803,26 +1840,24 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
   double end = historyShownTime();
 
   BOOL autoScale = scale.max <= 0;
-  BOOL hasAlt = scale.altMax > scale.altMin;
+  BOOL autoAlt = secondary != kNoSeries && scale.altFloor > 0;
+  BOOL hasAlt = scale.altMax > scale.altMin || autoAlt;
   double minVal = scale.min;
   double maxVal = scale.max;
+  double altMin = scale.altMin;
+  double altMax = scale.altMax;
   if (autoScale) {
-    double target = scale.floor;
-    for (int i = 0; i < g_historyCount; i++) {
-      int slot = historySlot(i);
-      if (g_historyTime[slot] < end - window)
-        continue;
-      if (g_history[primary][slot] > target)
-        target = g_history[primary][slot];
-      if (secondary != kNoSeries && !hasAlt &&
-          g_history[secondary][slot] > target)
-        target = g_history[secondary][slot];
-    }
-    if (view.shownMax <= 0 || fabs(target - view.shownMax) < target * 0.005)
-      view.shownMax = target;
-    else
-      view.shownMax += (target - view.shownMax) * 0.2;
+    double target = historyWindowMax(primary, end - window, scale.floor);
+    if (secondary != kNoSeries && !hasAlt)
+      target = historyWindowMax(secondary, end - window, target);
+    view.shownMax = chartEasedMax(view.shownMax, target);
     maxVal = view.shownMax;
+  }
+  if (autoAlt) {
+    view.shownAltMax = chartEasedMax(
+        view.shownAltMax,
+        historyWindowMax(secondary, end - window, altMin + scale.altFloor));
+    altMax = view.shownAltMax;
   }
 
   if (systemColors)
@@ -1845,8 +1880,8 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
   NSBezierPath *line2 =
       secondary != kNoSeries
           ? historyPath(secondary, end, window, chart,
-                        hasAlt ? scale.altMin : minVal,
-                        hasAlt ? scale.altMax : maxVal, &head2, NULL)
+                        hasAlt ? altMin : minVal, hasAlt ? altMax : maxVal,
+                        &head2, NULL)
           : nil;
 
   [NSGraphicsContext saveGraphicsState];
@@ -1902,8 +1937,7 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
     [tick drawAtPoint:NSMakePoint(NSMaxX(chart) + axisGap, ty)
         withAttributes:axisAttrs];
     if (hasAlt) {
-      double altTicks[3] = {scale.altMax, (scale.altMin + scale.altMax) / 2.0,
-                            scale.altMin};
+      double altTicks[3] = {altMax, (altMin + altMax) / 2.0, altMin};
       [chartAxisLabel(altTicks[i], scale.altUnit)
              drawAtPoint:NSMakePoint(NSMaxX(chart) + axisGap +
                                          chartAltColumnX(axisAttrs, scale.unit),
@@ -2545,8 +2579,9 @@ static void buildMenu(void) {
         });
     g_delegate.memSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
-          drawHistory(view, size, SeriesMem, kNoSeries, memColor(),
-                      chartTitle(@"Menu_RAM"), nil, nil, kChartPercent);
+          drawHistory(view, size, SeriesMem, SeriesMemBW, memColor(),
+                      chartTitle(@"Menu_RAM"), chartTitle(@"Menu_Usage"),
+                      chartTitle(@"Menu_DRAMBW"), kChartPercentBandwidth);
         });
     g_delegate.diskSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
@@ -2851,6 +2886,7 @@ void cleanupMenuBar(void) {
     g_gpuFreqMaxMHz = metrics.gpu_freq_max_mhz;
     sample[SeriesANE] = metrics.ane_percent;
     sample[SeriesMem] = memPct;
+    sample[SeriesMemBW] = metrics.dram_bw_combined_gbs;
     sample[SeriesNetIn] = metrics.net_in_bytes_per_sec;
     sample[SeriesNetOut] = metrics.net_out_bytes_per_sec;
     sample[SeriesDiskRead] = metrics.disk_read_kb_per_sec * 1024.0;
