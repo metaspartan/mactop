@@ -573,6 +573,8 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong, nonatomic) MactopRow *cpuSClusterItem;
 @property(strong, nonatomic) MactopRow *cpuWattsItem;
 @property(strong, nonatomic) MactopRow *cpuTempItem;
+@property(strong, nonatomic) MactopRow *aneUsageItem;
+@property(strong, nonatomic) MactopRow *aneWattsItem;
 @property(strong, nonatomic) MactopRow *gpuUsageItem;
 @property(strong, nonatomic) MactopRow *gpuEffectiveItem;
 @property(strong, nonatomic) MactopRow *gpuWattsItem;
@@ -2231,6 +2233,10 @@ static void buildMenu(void) {
     g_delegate.cpuWattsItem = makeMetricItem(localize(@"Menu_Power"), dash);
     g_delegate.cpuTempItem = makeMetricItem(localize(@"Menu_Temp"), dash);
 
+    MactopRow *aneHeader = makeHeaderItem(localize(@"Overlay_ANE"));
+    g_delegate.aneUsageItem = makeMetricItem(localize(@"Menu_Usage"), dash);
+    g_delegate.aneWattsItem = makeMetricItem(localize(@"Menu_Power"), dash);
+
     MactopRow *gpuHeader = makeHeaderItem(localize(@"Menu_GPU"));
     g_delegate.gpuUsageItem = makeMetricItem(localize(@"Menu_Usage"), dash);
     g_delegate.gpuEffectiveItem =
@@ -2364,6 +2370,7 @@ static void buildMenu(void) {
           g_delegate.cpuSClusterItem, g_delegate.cpuWattsItem,
           g_delegate.cpuTempItem
         ],
+        @[ aneHeader, g_delegate.aneUsageItem, g_delegate.aneWattsItem ],
         @[
           g_delegate.fanHeaderItem, g_delegate.fan0Item, g_delegate.fan1Item,
           g_delegate.fan2Item, g_delegate.fan3Item
@@ -2684,6 +2691,15 @@ void cleanupMenuBar(void) {
     v = (MactopMetricView *)self.cpuTempItem.view;
     [v setTwoToneLabel:localize(@"Menu_Temp")
                  value:[NSString stringWithFormat:@"%.1f°C", metrics.cpu_temp]];
+
+    v = (MactopMetricView *)self.aneUsageItem.view;
+    [v setTwoToneLabel:localize(@"Menu_Usage")
+                 value:[NSString
+                           stringWithFormat:@"%.1f%%", metrics.ane_percent]];
+    v = (MactopMetricView *)self.aneWattsItem.view;
+    [v setTwoToneLabel:localize(@"Menu_Power")
+                 value:[NSString
+                           stringWithFormat:@"%.2f W", metrics.ane_watts]];
 
     v = (MactopMetricView *)self.gpuUsageItem.view;
     [v setTwoToneLabel:localize(@"Menu_Usage")
