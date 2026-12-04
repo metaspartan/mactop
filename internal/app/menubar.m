@@ -1517,10 +1517,7 @@ static NSString *formatThroughput(double bps) {
 }
 
 static NSString *chartTitle(NSString *key) {
-  NSString *title = localize(key);
-  if ([title hasSuffix:@":"])
-    title = [title substringToIndex:title.length - 1];
-  return title;
+  return settingsHeaderTitle(key);
 }
 
 static CGFloat chartFraction(double value, double min, double max) {
@@ -1530,20 +1527,51 @@ static CGFloat chartFraction(double value, double min, double max) {
   return f < 0 ? 0 : (f > 1 ? 1 : f);
 }
 
-// The scale is min..max. With max <= 0 it is automatic: the largest value in
-// view, never below `floor`, and that maximum is printed in the corner in
-// `unit` - an auto-scaled graph cannot be read without it.
-typedef enum { ChartUnitNone, ChartUnitThroughput, ChartUnitWatts } chart_unit_t;
+// The scale is min..max, labelled on the axis in `unit`. With max <= 0 it is
+// automatic: the largest value in view, never below `floor`.
+typedef enum {
+  ChartUnitPercent,
+  ChartUnitCelsius,
+  ChartUnitThroughput,
+  ChartUnitWatts
+} chart_unit_t;
 typedef struct {
   double min;
   double max;
   double floor;
   chart_unit_t unit;
 } chart_scale_t;
-static const chart_scale_t kChartPercent = {0, 100, 0, ChartUnitNone};
+static const chart_scale_t kChartPercent = {0, 100, 0, ChartUnitPercent};
 static const chart_scale_t kChartThroughput = {0, 0, 1024, ChartUnitThroughput};
 static const chart_scale_t kChartWatts = {0, 0, 5, ChartUnitWatts};
-static const chart_scale_t kChartCelsius = {20, 110, 0, ChartUnitNone};
+static const chart_scale_t kChartCelsius = {20, 110, 0, ChartUnitCelsius};
+
+static NSString *chartAxisLabel(double value, chart_unit_t unit) {
+  switch (unit) {
+  case ChartUnitPercent:
+    return [NSString stringWithFormat:@"%.0f%%", value];
+  case ChartUnitCelsius:
+    return [NSString stringWithFormat:@"%.0f\u00B0", value];
+  case ChartUnitWatts:
+    return [NSString
+        stringWithFormat:(value > 0 && value < 10) ? @"%.1f W" : @"%.0f W",
+                         value];
+  case ChartUnitThroughput:
+    return formatThroughput(value);
+  }
+  return @"";
+}
+
+// Width of the axis gutter: the widest label any graph can produce. It is
+// the same for every graph, so all plots are equally wide and a moment in
+// time sits at the same x in each of them, and it does not move while the
+// numbers change.
+static CGFloat chartAxisWidth(NSDictionary *attrs) {
+  CGFloat width = 0;
+  for (NSString *label in @[ @"100%", @"110\u00B0", @"000 W", @"999.9 MB/s" ])
+    width = MAX(width, [label sizeWithAttributes:attrs].width);
+  return ceil(width);
+}
 
 static double historyWindowSeconds(void) {
   int minutes = g_config.history_minutes > 0 ? g_config.history_minutes : 5;
@@ -1668,18 +1696,26 @@ static NSBezierPath *historyPath(int series, double end, double window,
 }
 
 // One history graph. `secondary` is an optional second series drawn as a
-// dashed line with no fill, paired with the dimmed `secondaryValue` text, so
-// that solid + bright and dashed + dim read as the two halves of a pair
-// (down/up, read/write) without a legend. A dot marks the current value of
-// each series at the right edge.
+// dashed line with no fill; `legend` and `secondaryLegend` then name the two
+// next to a sample of each line. A dot marks the current value of each series
+// at the right edge of the plot, against the scale printed beside it: the
+// graph carries no numeric readout of its own, the figures are in the rows
+// above.
 static void drawHistory(MactopChartView *view, NSSize size, int primary,
                         int secondary, NSColor *seriesColor, NSString *label,
-                        NSString *value, NSString *secondaryValue,
+                        NSString *legend, NSString *secondaryLegend,
                         chart_scale_t scale) {
   CGFloat w = size.width, h = size.height;
   BOOL systemColors = useSystemColors();
   NSColor *color = systemColors ? [NSColor labelColor] : seriesColor;
-  CGFloat padL = 4, padR = 7, padT = 22, padB = 4;
+  NSDictionary *axisAttrs = @{
+    NSFontAttributeName :
+        [NSFont monospacedDigitSystemFontOfSize:9 weight:NSFontWeightRegular],
+    NSForegroundColorAttributeName : labelDimColor()
+  };
+  CGFloat axisGap = 6;
+  CGFloat axisW = chartAxisWidth(axisAttrs);
+  CGFloat padL = 4, padR = axisGap + axisW + 2, padT = 22, padB = 6;
   NSRect chart = NSMakeRect(padL, padB, w - padL - padR, h - padT - padB);
   double window = historyWindowSeconds();
   double end = historyShownTime();
@@ -1767,6 +1803,21 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
         fill];
   }
 
+  // Scale: top, middle and bottom of the plot.
+  double ticks[3] = {maxVal, (minVal + maxVal) / 2.0, minVal};
+  CGFloat tickY[3] = {NSMaxY(chart), NSMidY(chart), NSMinY(chart)};
+  for (int i = 0; i < 3; i++) {
+    NSString *tick = chartAxisLabel(ticks[i], scale.unit);
+    NSSize ts = [tick sizeWithAttributes:axisAttrs];
+    CGFloat ty = tickY[i] - ts.height / 2.0;
+    if (i == 0)
+      ty = tickY[i] - ts.height + 2;
+    else if (i == 2)
+      ty = tickY[i] - 2;
+    [tick drawAtPoint:NSMakePoint(NSMaxX(chart) + axisGap, ty)
+        withAttributes:axisAttrs];
+  }
+
   NSFont *labelFont = [NSFont systemFontOfSize:14 weight:NSFontWeightBold];
   NSDictionary *labelAttrs = @{
     NSFontAttributeName : labelFont,
@@ -1774,43 +1825,51 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
   };
   [label drawAtPoint:NSMakePoint(padL + 2, h - padT + 2)
       withAttributes:labelAttrs];
-  NSFont *valFont = [NSFont monospacedDigitSystemFontOfSize:15
-                                                     weight:NSFontWeightBold];
-  NSDictionary *valAttrs = @{
-    NSFontAttributeName : valFont,
-    NSForegroundColorAttributeName : menuBarLabelColor()
-  };
-  CGFloat valRight = w - 6;
-  if (secondaryValue.length > 0) {
-    NSDictionary *dimAttrs = @{
-      NSFontAttributeName : valFont,
+
+  // Legend for a two-series graph, right-aligned on the title row: a sample
+  // of each line followed by its name.
+  if (secondary != kNoSeries && legend.length > 0 &&
+      secondaryLegend.length > 0) {
+    NSFont *legendFont = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+    NSDictionary *firstAttrs = @{
+      NSFontAttributeName : legendFont,
+      NSForegroundColorAttributeName : menuBarLabelColor()
+    };
+    NSDictionary *secondAttrs = @{
+      NSFontAttributeName : legendFont,
       NSForegroundColorAttributeName : labelDimColor()
     };
-    NSSize s2 = [secondaryValue sizeWithAttributes:dimAttrs];
-    [secondaryValue drawAtPoint:NSMakePoint(valRight - s2.width, h - padT + 2)
-                 withAttributes:dimAttrs];
-    valRight -= s2.width + 10;
-  }
-  NSSize valSize = [value sizeWithAttributes:valAttrs];
-  [value drawAtPoint:NSMakePoint(valRight - valSize.width, h - padT + 2)
-      withAttributes:valAttrs];
-  if (autoScale) {
-    NSDictionary *scaleAttrs = @{
-      NSFontAttributeName :
-          [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular],
-      NSForegroundColorAttributeName : labelDimColor()
-    };
-    NSString *top = scale.unit == ChartUnitWatts
-                        ? [NSString stringWithFormat:@"%.0f W", maxVal]
-                        : formatThroughput(maxVal);
-    NSSize ss = [top sizeWithAttributes:scaleAttrs];
-    [top drawAtPoint:NSMakePoint(padL + 2, NSMaxY(chart) - ss.height)
-        withAttributes:scaleAttrs];
+    CGFloat sampleW = 14, sampleGap = 4, entryGap = 12;
+    CGFloat rowY = h - padT + 4;
+    CGFloat lineY = rowY + 7;
+    CGFloat x = w - 4;
+
+    NSSize s2 = [secondaryLegend sizeWithAttributes:secondAttrs];
+    x -= s2.width;
+    [secondaryLegend drawAtPoint:NSMakePoint(x, rowY) withAttributes:secondAttrs];
+    x -= sampleGap + sampleW;
+    NSBezierPath *dashed = [NSBezierPath bezierPath];
+    [dashed moveToPoint:NSMakePoint(x, lineY)];
+    [dashed lineToPoint:NSMakePoint(x + sampleW, lineY)];
+    [dashed setLineWidth:1.2];
+    CGFloat sampleDash[2] = {3, 2};
+    [dashed setLineDash:sampleDash count:2 phase:0];
+    [[color colorWithAlphaComponent:0.6] set];
+    [dashed stroke];
+
+    x -= entryGap;
+    NSSize s1 = [legend sizeWithAttributes:firstAttrs];
+    x -= s1.width;
+    [legend drawAtPoint:NSMakePoint(x, rowY) withAttributes:firstAttrs];
+    x -= sampleGap + sampleW;
+    NSBezierPath *solid = [NSBezierPath bezierPath];
+    [solid moveToPoint:NSMakePoint(x, lineY)];
+    [solid lineToPoint:NSMakePoint(x + sampleW, lineY)];
+    [solid setLineWidth:1.5];
+    [color set];
+    [solid stroke];
   }
 }
-
-// Readout of the memory graph, e.g. "45.2 / 128 GB"; set with each sample.
-static NSString *g_memoryChartValue = nil;
 
 // The arrows tie the rows to the two readouts of the network graph.
 static NSString *netDownLabel(void) {
@@ -2286,80 +2345,54 @@ static void buildMenu(void) {
     g_delegate.cpuSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
           drawHistory(view, size, SeriesCPU, kNoSeries, cpuColor(),
-                      localize(@"Menu_CPU"),
-                      [NSString stringWithFormat:@"%.1f%%",
-                                                 historyLatest(SeriesCPU)],
-                      nil, kChartPercent);
+                      localize(@"Menu_CPU"), nil, nil, kChartPercent);
         });
     g_delegate.gpuSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
           drawHistory(view, size, SeriesGPU, kNoSeries, gpuColor(),
-                      localize(@"Menu_GPU"),
-                      [NSString stringWithFormat:@"%.1f%%",
-                                                 historyLatest(SeriesGPU)],
-                      nil, kChartPercent);
+                      localize(@"Menu_GPU"), nil, nil, kChartPercent);
         });
     g_delegate.aneSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
           drawHistory(view, size, SeriesANE, kNoSeries, aneColor(),
-                      localize(@"Overlay_ANE"),
-                      [NSString stringWithFormat:@"%.1f%%",
-                                                 historyLatest(SeriesANE)],
-                      nil, kChartPercent);
+                      localize(@"Overlay_ANE"), nil, nil, kChartPercent);
         });
     g_delegate.memSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
           drawHistory(view, size, SeriesMem, kNoSeries, memColor(),
-                      localize(@"Menu_RAM"), g_memoryChartValue ?: @"", nil,
-                      kChartPercent);
+                      chartTitle(@"Menu_RAM"), nil, nil, kChartPercent);
         });
     g_delegate.diskSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
-          drawHistory(
-              view, size, SeriesDiskRead, SeriesDiskWrite,
-              [NSColor systemYellowColor], chartTitle(@"Menu_DISK"),
-              [NSString
-                  stringWithFormat:@"R %@", formatThroughput(historyLatest(
-                                                SeriesDiskRead))],
-              [NSString
-                  stringWithFormat:@"W %@", formatThroughput(historyLatest(
-                                                SeriesDiskWrite))],
-              kChartThroughput);
+          drawHistory(view, size, SeriesDiskRead, SeriesDiskWrite,
+                      [NSColor systemYellowColor], chartTitle(@"Menu_DISK"),
+                      chartTitle(@"Menu_Read"), chartTitle(@"Menu_Write"),
+                      kChartThroughput);
         });
     g_delegate.netSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
-          drawHistory(
-              view, size, SeriesNetIn, SeriesNetOut, [NSColor systemBlueColor],
-              chartTitle(@"Menu_NETWORK"),
-              [NSString stringWithFormat:@"↓ %@",
-                                         formatThroughput(
-                                             historyLatest(SeriesNetIn))],
-              [NSString stringWithFormat:@"↑ %@",
-                                         formatThroughput(
-                                             historyLatest(SeriesNetOut))],
-              kChartThroughput);
+          drawHistory(view, size, SeriesNetIn, SeriesNetOut,
+                      [NSColor systemBlueColor], chartTitle(@"Menu_NETWORK"),
+                      [NSString stringWithFormat:@"↓ %@",
+                                                 chartTitle(@"Menu_Download")],
+                      [NSString stringWithFormat:@"↑ %@",
+                                                 chartTitle(@"Menu_Upload")],
+                      kChartThroughput);
         });
     g_delegate.powerSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
-          drawHistory(
-              view, size, SeriesPowerTotal, SeriesPowerSystem,
-              [NSColor systemTealColor], chartTitle(@"Menu_POWER"),
-              [NSString
-                  stringWithFormat:@"%.1f W", historyLatest(SeriesPowerTotal)],
-              [NSString
-                  stringWithFormat:@"%.1f W", historyLatest(SeriesPowerSystem)],
-              kChartWatts);
+          drawHistory(view, size, SeriesPowerTotal, SeriesPowerSystem,
+                      [NSColor systemTealColor], chartTitle(@"Menu_POWER"),
+                      chartTitle(@"Menu_Total"), chartTitle(@"Menu_System"),
+                      kChartWatts);
         });
     g_delegate.thermalSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
-          drawHistory(
-              view, size, SeriesCPUTemp, SeriesGPUTemp, [NSColor systemRedColor],
-              chartTitle(@"Menu_Thermal").localizedUppercaseString,
-              [NSString stringWithFormat:@"%@ %.0f°", localize(@"Menu_CPU"),
-                                         historyLatest(SeriesCPUTemp)],
-              [NSString stringWithFormat:@"%@ %.0f°", localize(@"Menu_GPU"),
-                                         historyLatest(SeriesGPUTemp)],
-              kChartCelsius);
+          drawHistory(view, size, SeriesCPUTemp, SeriesGPUTemp,
+                      [NSColor systemRedColor],
+                      chartTitle(@"Menu_Thermal").localizedUppercaseString,
+                      localize(@"Menu_CPU"), localize(@"Menu_GPU"),
+                      kChartCelsius);
         });
 
     g_panelColumns = @[
@@ -2797,9 +2830,6 @@ void cleanupMenuBar(void) {
     v = (MactopMetricView *)self.thermalItem.view;
     [v setTwoToneLabel:localize(@"Menu_Thermal")
                  value:[NSString stringWithUTF8String:metrics.thermal_state]];
-
-    g_memoryChartValue =
-        [NSString stringWithFormat:@"%.1f / %.0f GB", memUsedGB, memTotalGB];
 
     // Fan data — show/hide individual items based on count
     MactopRow *fanItems[4] = {self.fan0Item, self.fan1Item, self.fan2Item, self.fan3Item};
