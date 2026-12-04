@@ -1022,6 +1022,36 @@ static MactopRow *makeSparkItem(NSImage *img) {
 }
 // ---- Drawing ----
 
+// The bars are labelled with system symbols instead of the letters C/G/A/M.
+// Returns nil when the symbol is unavailable, and the letter is drawn then.
+static NSImage *barIcon(NSString *label, CGFloat pointSize) {
+  static NSDictionary<NSString *, NSString *> *symbols = nil;
+  if (!symbols) {
+    symbols = @{
+      @"C" : @"cpu",
+      @"G" : @"cube",
+      @"A" : @"brain",
+      @"M" : @"memorychip"
+    };
+  }
+  NSString *name = symbols[label];
+  if (!name)
+    return nil;
+  if (@available(macOS 12.0, *)) {
+    NSImage *image = [NSImage imageWithSystemSymbolName:name
+                               accessibilityDescription:nil];
+    NSImageSymbolConfiguration *config = [NSImageSymbolConfiguration
+        configurationWithPointSize:pointSize
+                            weight:NSFontWeightSemibold];
+    config = [config
+        configurationByApplyingConfiguration:
+            [NSImageSymbolConfiguration
+                configurationWithHierarchicalColor:statusTextColor()]];
+    return [image imageWithSymbolConfiguration:config];
+  }
+  return nil;
+}
+
 // With coreCount > 0 the bar area is split into one column per core, each
 // filling bottom-up; pct is still what the percentage text shows.
 static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
@@ -1043,9 +1073,23 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
   NSSize ls = [label sizeWithAttributes:la];
   CGFloat labelW = ls.width + 4;
 
-  CGFloat ly = barY + (barH - ls.height) / 2.0 - 1;
-
-  [label drawAtPoint:NSMakePoint(x, ly) withAttributes:la];
+  NSImage *icon = barIcon(label, fontSize);
+  if (icon) {
+    // Fit the symbol into a square the size of the slot the layout reserves
+    // for the label (fontSize + 4), so symbols of different proportions all
+    // leave the bar at the same place.
+    CGFloat box = fontSize + 2;
+    NSSize is = icon.size;
+    CGFloat k = MIN(1.0, MIN(box / is.width, box / is.height));
+    NSSize ds = NSMakeSize(is.width * k, is.height * k);
+    [icon drawInRect:NSMakeRect(x + (box - ds.width) / 2.0,
+                                barY + (barH - ds.height) / 2.0, ds.width,
+                                ds.height)];
+    labelW = fontSize + 4;
+  } else {
+    CGFloat ly = barY + (barH - ls.height) / 2.0 - 1;
+    [label drawAtPoint:NSMakePoint(x, ly) withAttributes:la];
+  }
 
   CGFloat bx = x + labelW;
 
