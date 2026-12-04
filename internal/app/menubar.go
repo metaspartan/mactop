@@ -65,6 +65,7 @@ typedef struct {
     int show_effective;
     int show_cpu_cores;
     int show_temp_fans;
+    int gpu_area;
     int font_size;
     int power_font_size;
     int item_spacing;
@@ -162,6 +163,7 @@ func applyMenuBarConfig() {
 	ccfg.show_effective = boolToInt(mbCfg.ShowEffective, 0)
 	ccfg.show_cpu_cores = boolToInt(mbCfg.ShowCPUCores, 0)
 	ccfg.show_temp_fans = boolToInt(mbCfg.ShowTempFans, 0)
+	ccfg.gpu_area = boolToInt(mbCfg.GPUArea, 0)
 	ccfg.font_size = C.int(mbCfg.FontSize)
 	ccfg.power_font_size = C.int(mbCfg.PowerFontSize)
 	ccfg.item_spacing = C.int(defaultMenuBarItemSpacing)
@@ -186,7 +188,7 @@ func cBoolToPtr(v C.int) *bool {
 // GoSaveMenuBarConfig is called from ObjC when settings change
 //
 //export GoSaveMenuBarConfig
-func GoSaveMenuBarConfig(sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent, showEffective, showCPUCores, showTempFans,
+func GoSaveMenuBarConfig(sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent, showEffective, showCPUCores, showTempFans, gpuArea,
 	fontSize, powerFontSize, itemSpacing, systemColors C.int,
 	cpuHex, gpuHex, aneHex, memHex, labelHex *C.char) {
 	if currentConfig.MenuBar == nil {
@@ -209,6 +211,7 @@ func GoSaveMenuBarConfig(sparklineWidth, sparklineHeight, showCPU, showGPU, show
 	m.ShowEffective = cBoolToPtr(showEffective)
 	m.ShowCPUCores = cBoolToPtr(showCPUCores)
 	m.ShowTempFans = cBoolToPtr(showTempFans)
+	m.GPUArea = cBoolToPtr(gpuArea)
 	m.SystemColors = cBoolToPtr(systemColors)
 	if itemSpacing >= 0 {
 		spacing := int(itemSpacing)
