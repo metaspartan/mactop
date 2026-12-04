@@ -72,6 +72,7 @@ typedef struct {
   int show_percent;
   int show_effective;
   int show_cpu_cores;
+  int show_temp_fans;
   int font_size;
   int power_font_size;
   int item_spacing;
@@ -89,6 +90,7 @@ extern void GoSaveMenuBarConfig(int statusBarWidth, int statusBarHeight,
                                 int showCPU, int showGPU, int showANE,
                                 int showMem, int showPower, int showPercent,
                                 int showEffective, int showCPUCores,
+                                int showTempFans,
                                 int fontSize, int powerFontSize,
                                 int itemSpacing, int systemColors,
                                 const char *cpuHex, const char *gpuHex,
@@ -109,6 +111,7 @@ static menubar_config_t g_config = {
     .show_percent = 0,
     .show_effective = 0,
     .show_cpu_cores = 0,
+    .show_temp_fans = 0,
     .font_size = 10,
     .power_font_size = 11,
     .item_spacing = 6,
@@ -139,7 +142,9 @@ static NSColor *valueColor(void);
 static NSColor *headerColor(void);
 static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                                    double memPct, double watts,
-                                   const double *cores, int coreCount);
+                                   const double *cores, int coreCount,
+                                   double temp, const int *fanRpm,
+                                   int fanCount);
 static NSImage *drawSparklineChart(double *history, int count, NSColor *color,
                                    NSString *label, double currentVal,
                                    NSString *valOverride);
@@ -442,6 +447,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSButton *percentCheck;
 @property(strong) NSButton *effectiveCheck;
 @property(strong) NSButton *coresCheck;
+@property(strong) NSButton *tempFansCheck;
 @property(strong) NSButton *systemColorsCheck;
 @property(strong) NSSlider *widthSlider;
 @property(strong) NSTextField *widthLabel;
@@ -464,7 +470,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 
 - (instancetype)init {
   CGFloat w = 320;
-  CGFloat h = 692;
+  CGFloat h = 716;
   NSRect frame = NSMakeRect(0, 0, w, h);
   NSWindow *window = [[NSWindow alloc]
       initWithContentRect:frame
@@ -555,6 +561,13 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
                                      action:@selector(toggleChanged:)];
   _coresCheck.frame = NSMakeRect(x, y, 280, lh);
   [view addSubview:_coresCheck];
+  y -= 24;
+
+  _tempFansCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowTempFans")
+                                        target:self
+                                        action:@selector(toggleChanged:)];
+  _tempFansCheck.frame = NSMakeRect(x, y, 280, lh);
+  [view addSubview:_tempFansCheck];
   y -= 32;
 
   // --- Adjustments ---
@@ -749,6 +762,8 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
       g_config.show_effective ? NSControlStateValueOn : NSControlStateValueOff;
   _coresCheck.state =
       g_config.show_cpu_cores ? NSControlStateValueOn : NSControlStateValueOff;
+  _tempFansCheck.state =
+      g_config.show_temp_fans ? NSControlStateValueOn : NSControlStateValueOff;
   _systemColorsCheck.state =
       useSystemColors() ? NSControlStateValueOn : NSControlStateValueOff;
   [self syncColorWellsEnabled];
@@ -798,6 +813,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   g_config.show_percent = _percentCheck.state == NSControlStateValueOn;
   g_config.show_effective = _effectiveCheck.state == NSControlStateValueOn;
   g_config.show_cpu_cores = _coresCheck.state == NSControlStateValueOn;
+  g_config.show_temp_fans = _tempFansCheck.state == NSControlStateValueOn;
   g_config.system_colors = _systemColorsCheck.state == NSControlStateValueOn;
   [self syncColorWellsEnabled];
   refreshAllMenuColors();
@@ -993,7 +1009,9 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
 
 static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                                    double memPct, double watts,
-                                   const double *cores, int coreCount) {
+                                   const double *cores, int coreCount,
+                                   double temp, const int *fanRpm,
+                                   int fanCount) {
   int barCount = 0;
   if (g_config.show_cpu)
     barCount++;
@@ -1052,12 +1070,78 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
     textW = [wattStr sizeWithAttributes:wattAttrs].width;
   }
 
+  // Temperature as one large number, with up to two fan speeds stacked in a
+  // smaller font next to it. Widths are reserved for the widest value seen
+  // so the item does not resize as digits come and go.
+  BOOL showTempFans = g_config.show_temp_fans != 0;
+  int shownFans = fanRpm ? MIN(fanCount, 2) : 0;
+  NSString *tempStr = nil;
+  NSDictionary *tempAttrs = nil, *fanAttrs = nil;
+  CGFloat tempW = 0, fanW = 0, fanGap = 3, tempSectionW = 0;
+  // The numbers end flush at the right edge of the block, unlike the bars
+  // (percent column) and the wattage (padded string), so it needs its own
+  // breathing room before whatever comes next.
+  CGFloat tempPadR = 5;
+  if (showTempFans) {
+    tempStr = temp > 0 ? [NSString stringWithFormat:@"%.0f°", temp] : @"--°";
+    tempAttrs = @{
+      NSFontAttributeName :
+          [NSFont monospacedDigitSystemFontOfSize:powerFontSize
+                                           weight:NSFontWeightMedium],
+      NSForegroundColorAttributeName : statusTextColor()
+    };
+    static NSUInteger tempDigits = 2;
+    if (tempStr.length - 1 > tempDigits)
+      tempDigits = tempStr.length - 1;
+    NSString *widestTemp =
+        [[@"" stringByPaddingToLength:tempDigits
+                           withString:@"0"
+                      startingAtIndex:0] stringByAppendingString:@"°"];
+    tempW = [widestTemp sizeWithAttributes:tempAttrs].width;
+    tempSectionW = tempW;
+
+    if (shownFans > 0) {
+      // Clearly smaller than the temperature, and two lines have to fit in
+      // the item height
+      CGFloat fanFontSize = floor(h / 3.0 * 2.0) / 2.0;
+      if (fanFontSize > powerFontSize)
+        fanFontSize = powerFontSize;
+      if (fanFontSize < 5.5)
+        fanFontSize = 5.5;
+      fanAttrs = @{
+        NSFontAttributeName :
+            [NSFont monospacedDigitSystemFontOfSize:fanFontSize
+                                             weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName : statusTextColor()
+      };
+      static NSUInteger fanDigits = 4;
+      for (int i = 0; i < shownFans; i++) {
+        NSUInteger d = [NSString stringWithFormat:@"%d", fanRpm[i]].length;
+        if (d > fanDigits)
+          fanDigits = d;
+      }
+      fanW = [[@"" stringByPaddingToLength:fanDigits
+                                withString:@"0"
+                           startingAtIndex:0] sizeWithAttributes:fanAttrs]
+                 .width;
+      tempSectionW += fanGap + fanW;
+    }
+    tempSectionW += tempPadR;
+  }
+
   CGFloat totalW =
       barCount * sectionW + (barCount > 0 ? (barCount - 1) * gap : 0) + 4 +
       (cpuSectionW - sectionW) * (g_config.show_cpu ? 1 : 0);
+  BOOL anySection = barCount > 0;
+  if (showTempFans) {
+    if (anySection)
+      totalW += gap;
+    totalW += tempSectionW;
+    anySection = YES;
+  }
   if (g_config.show_power) {
-    if (barCount > 0)
-      totalW += gap; // Add gap if there are other bars
+    if (anySection)
+      totalW += gap; // Add gap if there are other sections
     totalW += textW;
   }
 
@@ -1086,6 +1170,30 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
     drawHBar(@"M", memPct, memColor(), x, barY, barW, barH,
              g_config.show_percent, NULL, 0);
     x += sectionW + gap;
+  }
+
+  // Draw temperature and fans
+  if (showTempFans) {
+    NSSize ts = [tempStr sizeWithAttributes:tempAttrs];
+    [tempStr drawAtPoint:NSMakePoint(x + tempW - ts.width,
+                                     (h - ts.height) / 2.0 - 1)
+          withAttributes:tempAttrs];
+    CGFloat fx = x + tempW + fanGap;
+    for (int i = 0; i < shownFans; i++) {
+      NSString *fs = [NSString stringWithFormat:@"%d", fanRpm[i]];
+      NSSize fsz = [fs sizeWithAttributes:fanAttrs];
+      CGFloat fy;
+      if (shownFans == 1) {
+        fy = (h - fsz.height) / 2.0;
+      } else {
+        // First fan on the top line, second on the bottom
+        CGFloat base = (h - 2 * fsz.height) / 2.0;
+        fy = (i == 0) ? base + fsz.height : base;
+      }
+      [fs drawAtPoint:NSMakePoint(fx + fanW - fsz.width, fy)
+          withAttributes:fanAttrs];
+    }
+    x += tempSectionW + gap;
   }
 
   // Draw Wattage
@@ -1205,6 +1313,7 @@ static void persistConfig(void) {
             g_config.show_cpu, g_config.show_gpu, g_config.show_ane,
             g_config.show_memory, g_config.show_power, g_config.show_percent,
             g_config.show_effective, g_config.show_cpu_cores,
+            g_config.show_temp_fans,
             g_config.font_size, g_config.power_font_size,
             g_config.item_spacing, g_config.system_colors, g_config.cpu_color,
             g_config.gpu_color, g_config.ane_color, g_config.mem_color,
@@ -1534,7 +1643,8 @@ void cleanupMenuBar(void) {
                            g_config.show_effective
                                ? metrics.core_effective_percent
                                : metrics.core_percent,
-                           metrics.core_count);
+                           metrics.core_count, metrics.cpu_temp,
+                           metrics.fan_rpm, metrics.fan_count);
 
     // Clear title as it is now drawn in image
     self.statusItem.button.title = @"";
