@@ -1334,6 +1334,11 @@ void cleanupMenuBar(void) {
   NSStatusBarButton *button = self.statusItem.button;
   // Anchor first item at the top of the button so menu drops below menu bar
   NSMenuItem *first = self.statusMenu.itemArray.firstObject;
+  // A menu popped up in a view inherits that view's appearance, and the
+  // status bar button's follows the wallpaper behind the menu bar, not the
+  // system theme. Pin the menu to the app's appearance so it is dark in Dark
+  // Mode and light in Light Mode like every other menu.
+  self.statusMenu.appearance = NSApp.effectiveAppearance;
   [self.statusMenu
       popUpMenuPositioningItem:first
                     atLocation:NSMakePoint(0, button.bounds.size.height + 6)
