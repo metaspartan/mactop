@@ -58,6 +58,7 @@ type MenuBarConfig struct {
 	ShowEffective   *bool  `json:"show_effective,omitempty"`   // CPU and GPU bars, percentages and history show frequency-adjusted (effective) usage instead of plain usage (default: false)
 	FontSize        int    `json:"font_size,omitempty"`        // Font size for status bars (px, default: 10)
 	PowerFontSize   int    `json:"power_font_size,omitempty"`  // Font size for power watts (px, default: 11)
+	HistoryMinutes  int    `json:"history_minutes,omitempty"`  // Time span of the history graphs in the dropdown, whatever the sampling interval (minutes, default: 5)
 	ItemSpacing     *int   `json:"item_spacing,omitempty"`     // Gap between the bars and the wattage text in the status item (px, 0 is valid, default: 6)
 	CPUColor        string `json:"cpu_color,omitempty"`        // Hex color for CPU bar (default: systemGreen)
 	GPUColor        string `json:"gpu_color,omitempty"`        // Hex color for GPU bar (default: systemCyan)
@@ -117,6 +118,7 @@ func loadMenuBarConfig() MenuBarConfig {
 		SparklineHeight: 80,
 		FontSize:        10,
 		PowerFontSize:   11,
+		HistoryMinutes:  5,
 	}
 	if currentConfig.MenuBar == nil {
 		return cfg
@@ -126,6 +128,7 @@ func loadMenuBarConfig() MenuBarConfig {
 	cfg.SparklineHeight = intOrDefault(m.SparklineHeight, cfg.SparklineHeight)
 	cfg.FontSize = intOrDefault(m.FontSize, cfg.FontSize)
 	cfg.PowerFontSize = intOrDefault(m.PowerFontSize, cfg.PowerFontSize)
+	cfg.HistoryMinutes = intOrDefault(m.HistoryMinutes, cfg.HistoryMinutes)
 	if m.ItemSpacing != nil {
 		cfg.ItemSpacing = m.ItemSpacing
 	}

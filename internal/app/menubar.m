@@ -8,7 +8,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define SPARKLINE_HISTORY_SIZE 60
 
 // Metrics structure passed from Go
 typedef struct {
@@ -74,6 +73,7 @@ typedef struct {
   int gpu_area;
   int font_size;
   int power_font_size;
+  int history_minutes;
   int item_spacing;
   int system_colors;
   char cpu_color[8];
@@ -91,6 +91,7 @@ extern void GoSaveMenuBarConfig(
                                 int showEffective, int showCPUCores,
                                 int showTempFans, int gpuArea,
                                 int fontSize, int powerFontSize,
+                                int historyMinutes,
                                 int itemSpacing, int systemColors,
                                 const char *cpuHex, const char *gpuHex,
                                 const char *aneHex, const char *memHex,
@@ -112,6 +113,7 @@ static menubar_config_t g_config = {
     .gpu_area = 0,
     .font_size = 10,
     .power_font_size = 11,
+    .history_minutes = 5,
     .item_spacing = 6,
     .system_colors = 1,
     .cpu_color = "",
@@ -121,23 +123,55 @@ static menubar_config_t g_config = {
     .label_color = "",
 };
 
-// Sparkline history buffers
-static double cpuHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double gpuHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double memHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double aneHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double netInHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double netOutHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double diskReadHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double diskWriteHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double powerTotalHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double powerSystemHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double cpuTempHistory[SPARKLINE_HISTORY_SIZE] = {0};
-static double gpuTempHistory[SPARKLINE_HISTORY_SIZE] = {0};
+// ---- History ----
+// Samples are kept with the time they arrived, so a graph covers a span of
+// minutes whatever the sampling interval is, and can be drawn against a
+// continuous time axis.
+typedef enum {
+  SeriesCPU,
+  SeriesGPU,
+  SeriesANE,
+  SeriesMem,
+  SeriesNetIn,
+  SeriesNetOut,
+  SeriesDiskRead,
+  SeriesDiskWrite,
+  SeriesPowerTotal,
+  SeriesPowerSystem,
+  SeriesCPUTemp,
+  SeriesGPUTemp,
+  SeriesCount
+} history_series_t;
+static const int kNoSeries = -1;
 
-static void pushHistory(double *buf, double val) {
-  memmove(buf, buf + 1, (SPARKLINE_HISTORY_SIZE - 1) * sizeof(double));
-  buf[SPARKLINE_HISTORY_SIZE - 1] = val;
+#define HISTORY_CAPACITY 8192
+static double g_historyTime[HISTORY_CAPACITY];
+static double g_history[SeriesCount][HISTORY_CAPACITY];
+static int g_historyNext = 0;
+static int g_historyCount = 0;
+
+static double historyNow(void) {
+  return [NSProcessInfo processInfo].systemUptime;
+}
+
+static void historyPush(const double values[SeriesCount]) {
+  g_historyTime[g_historyNext] = historyNow();
+  for (int i = 0; i < SeriesCount; i++)
+    g_history[i][g_historyNext] = values[i];
+  g_historyNext = (g_historyNext + 1) % HISTORY_CAPACITY;
+  if (g_historyCount < HISTORY_CAPACITY)
+    g_historyCount++;
+}
+
+// Slot of the i-th stored sample, oldest first.
+static int historySlot(int i) {
+  return (g_historyNext - g_historyCount + i + HISTORY_CAPACITY) %
+         HISTORY_CAPACITY;
+}
+
+static double historyLatest(int series) {
+  return g_historyCount > 0 ? g_history[series][historySlot(g_historyCount - 1)]
+                            : 0;
 }
 
 // Forward declarations
@@ -152,15 +186,13 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                                    double temp, const int *fanRpm,
                                    int fanCount, double cpuBase,
                                    double gpuBase, const double *coresBase);
-static NSImage *drawSparklineChart(double *history, int count, NSColor *color,
-                                   NSString *label, double currentVal,
-                                   NSString *valOverride);
 static NSString *formatThroughput(double bps);
 static void buildMenu(void);
 static void persistConfig(void);
 static void refreshAllMenuColors(void);
 static void layoutPanel(void);
 static void closePanel(void);
+static NSString *historyHeaderTitle(void);
 
 // ---- Status item geometry ----
 // Bars have one fixed width. The per-core CPU bar is the exception: it gets a
@@ -484,34 +516,39 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 }
 @end
 
-@interface MactopImageView : NSView
-@property(strong, nonatomic) NSImageView *imageView;
+// One history graph. It draws itself through `draw` each time it is asked to
+// display, which lets the panel animate the graphs by invalidating them.
+@interface MactopChartView : NSView
+@property(copy, nonatomic) void (^draw)(MactopChartView *view, NSSize size);
+// Top of an auto-scaled graph as currently shown; eased towards the real
+// maximum so the scale glides instead of snapping.
+@property(assign, nonatomic) double shownMax;
 - (void)setCellWidth:(CGFloat)width;
 @end
-@implementation MactopImageView
-- (void)setCellWidth:(CGFloat)width {
-  CGFloat h = panelSparkHeight();
-  [self setFrameSize:NSMakeSize(width, h + 2 * kPanelSparkPadY)];
-  _imageView.frame = NSMakeRect(0, kPanelSparkPadY, width, h);
-}
-- (instancetype)initWithImage:(NSImage *)img {
-  CGFloat insetX = 8;
-  CGFloat padY = 6; // vertical spacing between charts
-  CGFloat chartW = (CGFloat)g_config.sparkline_width;
-  CGFloat h = (CGFloat)g_config.sparkline_height;
-  CGFloat totalW = chartW + insetX * 2;
-  CGFloat totalH = h + padY * 2;
-  self = [super initWithFrame:NSMakeRect(0, 0, totalW, totalH)];
+@implementation MactopChartView
+- (instancetype)initWithDraw:(void (^)(MactopChartView *view, NSSize size))draw {
+  self = [super initWithFrame:NSMakeRect(0, 0, 100, 100)];
   if (self) {
-    _imageView =
-        [[NSImageView alloc] initWithFrame:NSMakeRect(insetX, padY, chartW, h)];
-    _imageView.imageScaling = NSImageScaleNone;
-    _imageView.image = img;
-    _imageView.autoresizingMask = NSViewNotSizable;
+    _draw = [draw copy];
     self.autoresizingMask = NSViewNotSizable;
-    [self addSubview:_imageView];
   }
   return self;
+}
+- (void)setCellWidth:(CGFloat)width {
+  [self setFrameSize:NSMakeSize(width,
+                                panelSparkHeight() + 2 * kPanelSparkPadY)];
+}
+- (void)drawRect:(NSRect)dirtyRect {
+  if (!self.draw)
+    return;
+  NSSize size = NSMakeSize(self.bounds.size.width,
+                           self.bounds.size.height - 2 * kPanelSparkPadY);
+  [NSGraphicsContext saveGraphicsState];
+  NSAffineTransform *shift = [NSAffineTransform transform];
+  [shift translateXBy:0 yBy:kPanelSparkPadY];
+  [shift concat];
+  self.draw(self, size);
+  [NSGraphicsContext restoreGraphicsState];
 }
 @end
 
@@ -603,6 +640,8 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSTextField *fontSizeLabel;
 @property(strong) NSSlider *powerFontSlider;
 @property(strong) NSTextField *powerFontLabel;
+@property(strong) NSSlider *historySlider;
+@property(strong) NSTextField *historyLabel;
 @property(strong) NSColorWell *cpuColorWell;
 @property(strong) NSColorWell *gpuColorWell;
 @property(strong) NSColorWell *aneColorWell;
@@ -860,6 +899,16 @@ static NSString *settingsHeaderTitle(NSString *key) {
                           valueLabel:&value];
   _powerFontLabel = value;
   y += sliderStep;
+  _historySlider = [self addSlider:@"Menu_HistoryMinutes"
+                                to:view
+                               atX:rightX
+                                 y:y
+                             width:rightW
+                               min:1
+                               max:30
+                        valueLabel:&value];
+  _historyLabel = value;
+  y += sliderStep;
   CGFloat rightBottom = y;
 
   // --- Colors: full width ---
@@ -938,6 +987,10 @@ static NSString *settingsHeaderTitle(NSString *key) {
   _powerFontLabel.stringValue =
       [NSString stringWithFormat:@"%d", g_config.power_font_size];
 
+  _historySlider.integerValue = g_config.history_minutes;
+  _historyLabel.stringValue =
+      [NSString stringWithFormat:@"%d", g_config.history_minutes];
+
   _cpuColorWell.color = cpuColor();
   _gpuColorWell.color = gpuColor();
   _aneColorWell.color = aneColor();
@@ -995,6 +1048,10 @@ static NSString *settingsHeaderTitle(NSString *key) {
   g_config.power_font_size = _powerFontSlider.intValue;
   _powerFontLabel.stringValue =
       [NSString stringWithFormat:@"%d", g_config.power_font_size];
+
+  g_config.history_minutes = _historySlider.intValue;
+  _historyLabel.stringValue =
+      [NSString stringWithFormat:@"%d", g_config.history_minutes];
 
   // Force button font update immediately
   MactopMenuBarDelegate *delegate = (MactopMenuBarDelegate *)[NSApp delegate];
@@ -1057,10 +1114,10 @@ static MactopRow *makeMetricItem(NSString *label, NSString *value) {
   item.view = view;
   return item;
 }
-static MactopRow *makeSparkItem(NSImage *img) {
+static MactopRow *makeChartItem(void (^draw)(MactopChartView *view,
+                                             NSSize size)) {
   MactopRow *item = [[MactopRow alloc] init];
-  MactopImageView *view = [[MactopImageView alloc] initWithImage:img];
-  item.view = view;
+  item.view = [[MactopChartView alloc] initWithDraw:draw];
   return item;
 }
 // ---- Drawing ----
@@ -1447,191 +1504,6 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
 }
 
 // Sparkline helper
-static CGFloat chartFraction(double value, double min, double max) {
-  if (max <= min)
-    return 0;
-  double f = (value - min) / (max - min);
-  return f < 0 ? 0 : (f > 1 ? 1 : f);
-}
-
-// One history graph. `secondary` is an optional second series drawn as a
-// dashed line with no fill, paired with the dimmed `secondaryValue` text, so
-// that solid + bright and dashed + dim read as the two halves of a pair
-// (down/up, read/write) without a legend.
-//
-// The scale is min..max. With max <= 0 it is automatic: the largest value in
-// view, never below `floor`, and that maximum is printed in the corner in
-// `unit` - an auto-scaled graph cannot be read without it.
-typedef enum { ChartUnitNone, ChartUnitThroughput, ChartUnitWatts } chart_unit_t;
-typedef struct {
-  double min;
-  double max;
-  double floor;
-  chart_unit_t unit;
-} chart_scale_t;
-static const chart_scale_t kChartPercent = {0, 100, 0, ChartUnitNone};
-static const chart_scale_t kChartThroughput = {0, 0, 1024, ChartUnitThroughput};
-static const chart_scale_t kChartWatts = {0, 0, 5, ChartUnitWatts};
-static const chart_scale_t kChartCelsius = {20, 110, 0, ChartUnitNone};
-
-static NSImage *drawHistoryChart(const double *primary, const double *secondary,
-                                 int count, NSColor *seriesColor,
-                                 NSString *label, NSString *value,
-                                 NSString *secondaryValue, chart_scale_t scale) {
-  // Drawn by a handler at display time, not into a bitmap now, so that
-  // labelColor resolves against the menu's appearance.
-  CGFloat w = panelSparkWidth();
-  CGFloat h = panelSparkHeight();
-  NSUInteger bytes = (NSUInteger)count * sizeof(double);
-  NSData *snapshot = [NSData dataWithBytes:primary length:bytes];
-  NSData *snapshot2 =
-      secondary ? [NSData dataWithBytes:secondary length:bytes] : nil;
-  BOOL systemColors = useSystemColors();
-  NSImage *img = [NSImage imageWithSize:NSMakeSize(w, h)
-                                flipped:NO
-                         drawingHandler:^BOOL(NSRect dstRect) {
-  const double *history = (const double *)snapshot.bytes;
-  const double *history2 = (const double *)snapshot2.bytes;
-  NSColor *color = systemColors ? [NSColor labelColor] : seriesColor;
-  CGFloat padL = 4, padR = 4, padT = 22, padB = 4;
-  CGFloat chartW = w - padL - padR;
-  CGFloat chartH = h - padT - padB;
-  BOOL autoScale = scale.max <= 0;
-  double minVal = scale.min;
-  double maxVal = scale.max;
-  if (autoScale) {
-    maxVal = scale.floor;
-    for (int i = 0; i < count; i++) {
-      if (history[i] > maxVal)
-        maxVal = history[i];
-      if (history2 && history2[i] > maxVal)
-        maxVal = history2[i];
-    }
-  }
-  if (systemColors)
-    [[[NSColor labelColor] colorWithAlphaComponent:0.12] set];
-  else
-    [[NSColor colorWithWhite:1.0 alpha:0.08] set];
-  for (int g = 1; g <= 3; g++) {
-    CGFloat gy = padB + (chartH * (CGFloat)g / 4.0);
-    NSBezierPath *gridLine = [NSBezierPath bezierPath];
-    [gridLine moveToPoint:NSMakePoint(padL, gy)];
-    [gridLine lineToPoint:NSMakePoint(padL + chartW, gy)];
-    [gridLine setLineWidth:0.5];
-    [gridLine stroke];
-  }
-  CGFloat barW = chartW / (CGFloat)count;
-  NSBezierPath *areaPath = [NSBezierPath bezierPath];
-  [areaPath moveToPoint:NSMakePoint(padL, padB)];
-  for (int i = 0; i < count; i++) {
-    CGFloat bh = chartFraction(history[i], minVal, maxVal) * chartH;
-    CGFloat bx = padL + (CGFloat)i * barW;
-    [areaPath lineToPoint:NSMakePoint(bx, padB + bh)];
-    [areaPath lineToPoint:NSMakePoint(bx + barW, padB + bh)];
-  }
-  [areaPath lineToPoint:NSMakePoint(padL + chartW, padB)];
-  [areaPath closePath];
-  NSGradient *gradient = [[NSGradient alloc]
-      initWithStartingColor:[color colorWithAlphaComponent:0.5]
-                endingColor:[color colorWithAlphaComponent:0.1]];
-  [gradient drawInBezierPath:areaPath angle:90];
-  NSBezierPath *linePath = [NSBezierPath bezierPath];
-  [linePath setLineWidth:1.5];
-  for (int i = 0; i < count; i++) {
-    CGFloat bh = chartFraction(history[i], minVal, maxVal) * chartH;
-    CGFloat bx = padL + (CGFloat)i * barW;
-    CGFloat by = padB + bh;
-    if (i == 0)
-      [linePath moveToPoint:NSMakePoint(bx, by)];
-    else
-      [linePath lineToPoint:NSMakePoint(bx, by)];
-    [linePath lineToPoint:NSMakePoint(bx + barW, by)];
-  }
-  [color set];
-  [linePath stroke];
-  if (history2) {
-    NSBezierPath *line2 = [NSBezierPath bezierPath];
-    [line2 setLineWidth:1.2];
-    CGFloat dash[2] = {3, 2};
-    [line2 setLineDash:dash count:2 phase:0];
-    for (int i = 0; i < count; i++) {
-      CGFloat bh = chartFraction(history2[i], minVal, maxVal) * chartH;
-      CGFloat bx = padL + (CGFloat)i * barW;
-      CGFloat by = padB + bh;
-      if (i == 0)
-        [line2 moveToPoint:NSMakePoint(bx, by)];
-      else
-        [line2 lineToPoint:NSMakePoint(bx, by)];
-      [line2 lineToPoint:NSMakePoint(bx + barW, by)];
-    }
-    [[color colorWithAlphaComponent:0.6] set];
-    [line2 stroke];
-  }
-  NSFont *labelFont = [NSFont systemFontOfSize:14 weight:NSFontWeightBold];
-  NSDictionary *labelAttrs = @{
-    NSFontAttributeName : labelFont,
-    NSForegroundColorAttributeName : color
-  };
-  [label drawAtPoint:NSMakePoint(padL + 2, h - padT + 2)
-      withAttributes:labelAttrs];
-  NSFont *valFont = [NSFont monospacedDigitSystemFontOfSize:15
-                                                     weight:NSFontWeightBold];
-  NSDictionary *valAttrs = @{
-    NSFontAttributeName : valFont,
-    NSForegroundColorAttributeName : menuBarLabelColor()
-  };
-  CGFloat valRight = w - padR - 2;
-  if (secondaryValue.length > 0) {
-    NSDictionary *dimAttrs = @{
-      NSFontAttributeName : valFont,
-      NSForegroundColorAttributeName : labelDimColor()
-    };
-    NSSize s2 = [secondaryValue sizeWithAttributes:dimAttrs];
-    [secondaryValue drawAtPoint:NSMakePoint(valRight - s2.width, h - padT + 2)
-                 withAttributes:dimAttrs];
-    valRight -= s2.width + 10;
-  }
-  NSSize valSize = [value sizeWithAttributes:valAttrs];
-  [value drawAtPoint:NSMakePoint(valRight - valSize.width, h - padT + 2)
-      withAttributes:valAttrs];
-  if (autoScale) {
-    NSDictionary *scaleAttrs = @{
-      NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:10
-                                                             weight:NSFontWeightRegular],
-      NSForegroundColorAttributeName : labelDimColor()
-    };
-    NSString *top = scale.unit == ChartUnitWatts
-                        ? [NSString stringWithFormat:@"%.0f W", maxVal]
-                        : formatThroughput(maxVal);
-    NSSize ss = [top sizeWithAttributes:scaleAttrs];
-    [top drawAtPoint:NSMakePoint(padL + 2, padB + chartH - ss.height)
-        withAttributes:scaleAttrs];
-  }
-  return YES;
-  }];
-  [img setTemplate:NO];
-  return img;
-}
-
-static NSImage *drawSparklineChart(double *history, int count,
-                                   NSColor *seriesColor, NSString *label,
-                                   double currentVal, NSString *valOverride) {
-  NSString *value =
-      valOverride ?: [NSString stringWithFormat:@"%.1f%%", currentVal];
-  return drawHistoryChart(history, NULL, count, seriesColor, label, value, nil,
-                          kChartPercent);
-}
-
-// Network and disk rates have no fixed ceiling, so these graphs scale to the
-// window. Down/read is the solid series, up/write the dashed one.
-static NSImage *drawNetworkChart(void);
-static NSImage *drawDiskChart(void);
-// Power: SoC total solid, whole-system draw dashed, auto-scaled in watts.
-// Temperature: CPU solid, GPU dashed, on a fixed 20-110 C scale so the same
-// height always means the same temperature.
-static NSImage *drawPowerChart(void);
-static NSImage *drawThermalChart(void);
-
 static NSString *formatThroughput(double bps) {
   if (bps >= 1024 * 1024 * 1024)
     return [NSString stringWithFormat:@"%.1f GB/s", bps / (1024 * 1024 * 1024)];
@@ -1649,50 +1521,294 @@ static NSString *chartTitle(NSString *key) {
   return title;
 }
 
-static NSImage *drawNetworkChart(void) {
-  double down = netInHistory[SPARKLINE_HISTORY_SIZE - 1];
-  double up = netOutHistory[SPARKLINE_HISTORY_SIZE - 1];
-  return drawHistoryChart(
-      netInHistory, netOutHistory, SPARKLINE_HISTORY_SIZE,
-      [NSColor systemBlueColor], chartTitle(@"Menu_NETWORK"),
-      [NSString stringWithFormat:@"↓ %@", formatThroughput(down)],
-      [NSString stringWithFormat:@"↑ %@", formatThroughput(up)],
-      kChartThroughput);
+static CGFloat chartFraction(double value, double min, double max) {
+  if (max <= min)
+    return 0;
+  double f = (value - min) / (max - min);
+  return f < 0 ? 0 : (f > 1 ? 1 : f);
 }
 
-static NSImage *drawPowerChart(void) {
-  double total = powerTotalHistory[SPARKLINE_HISTORY_SIZE - 1];
-  double system = powerSystemHistory[SPARKLINE_HISTORY_SIZE - 1];
-  return drawHistoryChart(powerTotalHistory, powerSystemHistory,
-                          SPARKLINE_HISTORY_SIZE, [NSColor systemTealColor],
-                          chartTitle(@"Menu_POWER"),
-                          [NSString stringWithFormat:@"%.1f W", total],
-                          [NSString stringWithFormat:@"%.1f W", system],
-                          kChartWatts);
+// The scale is min..max. With max <= 0 it is automatic: the largest value in
+// view, never below `floor`, and that maximum is printed in the corner in
+// `unit` - an auto-scaled graph cannot be read without it.
+typedef enum { ChartUnitNone, ChartUnitThroughput, ChartUnitWatts } chart_unit_t;
+typedef struct {
+  double min;
+  double max;
+  double floor;
+  chart_unit_t unit;
+} chart_scale_t;
+static const chart_scale_t kChartPercent = {0, 100, 0, ChartUnitNone};
+static const chart_scale_t kChartThroughput = {0, 0, 1024, ChartUnitThroughput};
+static const chart_scale_t kChartWatts = {0, 0, 5, ChartUnitWatts};
+static const chart_scale_t kChartCelsius = {20, 110, 0, ChartUnitNone};
+
+static double historyWindowSeconds(void) {
+  int minutes = g_config.history_minutes > 0 ? g_config.history_minutes : 5;
+  return minutes * 60.0;
 }
 
-static NSImage *drawThermalChart(void) {
-  double cpu = cpuTempHistory[SPARKLINE_HISTORY_SIZE - 1];
-  double gpu = gpuTempHistory[SPARKLINE_HISTORY_SIZE - 1];
-  return drawHistoryChart(
-      cpuTempHistory, gpuTempHistory, SPARKLINE_HISTORY_SIZE,
-      [NSColor systemRedColor],
-      chartTitle(@"Menu_Thermal").localizedUppercaseString,
-      [NSString stringWithFormat:@"%@ %.0f\u00B0", localize(@"Menu_CPU"), cpu],
-      [NSString stringWithFormat:@"%@ %.0f\u00B0", localize(@"Menu_GPU"), gpu],
-      kChartCelsius);
+// The moment the right edge of every graph shows. It trails the clock by one
+// sampling interval: that leaves the newest sample still ahead of the edge,
+// so the line can travel to it smoothly instead of jumping when it arrives.
+static double historyShownTime(void) {
+  double now = historyNow();
+  if (g_historyCount < 2)
+    return now;
+  double last = g_historyTime[historySlot(g_historyCount - 1)];
+  double before = g_historyTime[historySlot(g_historyCount - 2)];
+  double interval = last - before;
+  interval = interval < 0.2 ? 0.2 : (interval > 3.0 ? 3.0 : interval);
+  return now - interval;
 }
 
-static NSImage *drawDiskChart(void) {
-  double read = diskReadHistory[SPARKLINE_HISTORY_SIZE - 1];
-  double write = diskWriteHistory[SPARKLINE_HISTORY_SIZE - 1];
-  return drawHistoryChart(
-      diskReadHistory, diskWriteHistory, SPARKLINE_HISTORY_SIZE,
-      [NSColor systemYellowColor], chartTitle(@"Menu_DISK"),
-      [NSString stringWithFormat:@"R %@", formatThroughput(read)],
-      [NSString stringWithFormat:@"W %@", formatThroughput(write)],
-      kChartThroughput);
+// Value of a series at `time`, interpolated between the samples around it.
+static double historyValueAt(int series, double time) {
+  if (g_historyCount == 0)
+    return 0;
+  for (int i = g_historyCount - 1; i >= 0; i--) {
+    int slot = historySlot(i);
+    if (g_historyTime[slot] > time)
+      continue;
+    if (i == g_historyCount - 1)
+      return g_history[series][slot];
+    int next = historySlot(i + 1);
+    double span = g_historyTime[next] - g_historyTime[slot];
+    double f = span > 0 ? (time - g_historyTime[slot]) / span : 1;
+    return g_history[series][slot] +
+           (g_history[series][next] - g_history[series][slot]) * f;
+  }
+  return g_history[series][historySlot(0)];
 }
+
+// Line of one series over [end - window, end] inside `chart`, ending exactly
+// at the right edge at the interpolated current value. When there are more
+// samples than pixels they are reduced to the maximum per pixel-wide slice
+// of time; slices are aligned to absolute time so the reduction does not
+// shimmer as the graph scrolls.
+static NSBezierPath *historyPath(int series, double end, double window,
+                                 NSRect chart, double minVal, double maxVal,
+                                 NSPoint *head, CGFloat *firstX) {
+  NSBezierPath *path = [NSBezierPath bezierPath];
+  double start = end - window;
+  double pxPerSec = chart.size.width / window;
+  double slice = window / chart.size.width;
+  int inWindow = 0;
+  for (int i = 0; i < g_historyCount; i++) {
+    double t = g_historyTime[historySlot(i)];
+    if (t >= start && t <= end)
+      inWindow++;
+  }
+  BOOL reduce = inWindow > chart.size.width * 1.5;
+  BOOL started = NO;
+  long sliceIndex = 0;
+  double sliceMax = 0;
+  BOOL sliceOpen = NO;
+  CGFloat x0 = NSMaxX(chart);
+
+  NSPoint (^pointAt)(double, double) = ^(double t, double v) {
+    return NSMakePoint(NSMaxX(chart) - (end - t) * pxPerSec,
+                       NSMinY(chart) +
+                           chartFraction(v, minVal, maxVal) * chart.size.height);
+  };
+  void (^add)(double, double) = ^(double t, double v) {
+    NSPoint point = pointAt(t, v);
+    if (path.elementCount == 0)
+      [path moveToPoint:point];
+    else
+      [path lineToPoint:point];
+  };
+
+  for (int i = 0; i < g_historyCount; i++) {
+    int slot = historySlot(i);
+    double t = g_historyTime[slot];
+    if (t > end)
+      break;
+    // Keep the one sample just before the window so the line enters from
+    // the left edge instead of starting in mid-air.
+    if (t < start && i + 1 < g_historyCount &&
+        g_historyTime[historySlot(i + 1)] < start)
+      continue;
+    double v = g_history[series][slot];
+    if (!started) {
+      started = YES;
+      x0 = MAX(NSMinX(chart), pointAt(t, v).x);
+    }
+    if (!reduce) {
+      add(t, v);
+      continue;
+    }
+    long index = (long)floor(t / slice);
+    if (sliceOpen && index != sliceIndex) {
+      add((sliceIndex + 0.5) * slice, sliceMax);
+      sliceOpen = NO;
+    }
+    if (!sliceOpen) {
+      sliceOpen = YES;
+      sliceIndex = index;
+      sliceMax = v;
+    } else if (v > sliceMax) {
+      sliceMax = v;
+    }
+  }
+  if (sliceOpen)
+    add(MIN((sliceIndex + 0.5) * slice, end), sliceMax);
+
+  double current = historyValueAt(series, end);
+  NSPoint edge = pointAt(end, current);
+  if (started)
+    add(end, current);
+  if (head)
+    *head = edge;
+  if (firstX)
+    *firstX = x0;
+  return path;
+}
+
+// One history graph. `secondary` is an optional second series drawn as a
+// dashed line with no fill, paired with the dimmed `secondaryValue` text, so
+// that solid + bright and dashed + dim read as the two halves of a pair
+// (down/up, read/write) without a legend. A dot marks the current value of
+// each series at the right edge.
+static void drawHistory(MactopChartView *view, NSSize size, int primary,
+                        int secondary, NSColor *seriesColor, NSString *label,
+                        NSString *value, NSString *secondaryValue,
+                        chart_scale_t scale) {
+  CGFloat w = size.width, h = size.height;
+  BOOL systemColors = useSystemColors();
+  NSColor *color = systemColors ? [NSColor labelColor] : seriesColor;
+  CGFloat padL = 4, padR = 7, padT = 22, padB = 4;
+  NSRect chart = NSMakeRect(padL, padB, w - padL - padR, h - padT - padB);
+  double window = historyWindowSeconds();
+  double end = historyShownTime();
+
+  BOOL autoScale = scale.max <= 0;
+  double minVal = scale.min;
+  double maxVal = scale.max;
+  if (autoScale) {
+    double target = scale.floor;
+    for (int i = 0; i < g_historyCount; i++) {
+      int slot = historySlot(i);
+      if (g_historyTime[slot] < end - window)
+        continue;
+      if (g_history[primary][slot] > target)
+        target = g_history[primary][slot];
+      if (secondary != kNoSeries && g_history[secondary][slot] > target)
+        target = g_history[secondary][slot];
+    }
+    if (view.shownMax <= 0 || fabs(target - view.shownMax) < target * 0.005)
+      view.shownMax = target;
+    else
+      view.shownMax += (target - view.shownMax) * 0.2;
+    maxVal = view.shownMax;
+  }
+
+  if (systemColors)
+    [[[NSColor labelColor] colorWithAlphaComponent:0.12] set];
+  else
+    [[NSColor colorWithWhite:1.0 alpha:0.08] set];
+  for (int g = 1; g <= 3; g++) {
+    CGFloat gy = NSMinY(chart) + (chart.size.height * (CGFloat)g / 4.0);
+    NSBezierPath *gridLine = [NSBezierPath bezierPath];
+    [gridLine moveToPoint:NSMakePoint(NSMinX(chart), gy)];
+    [gridLine lineToPoint:NSMakePoint(NSMaxX(chart), gy)];
+    [gridLine setLineWidth:0.5];
+    [gridLine stroke];
+  }
+
+  NSPoint head = NSZeroPoint, head2 = NSZeroPoint;
+  CGFloat firstX = NSMaxX(chart);
+  NSBezierPath *line = historyPath(primary, end, window, chart, minVal, maxVal,
+                                   &head, &firstX);
+  NSBezierPath *line2 =
+      secondary != kNoSeries
+          ? historyPath(secondary, end, window, chart, minVal, maxVal, &head2,
+                        NULL)
+          : nil;
+
+  [NSGraphicsContext saveGraphicsState];
+  NSRectClip(NSMakeRect(NSMinX(chart), 0, chart.size.width + 1, h));
+  if (line.elementCount > 1) {
+    NSBezierPath *area = [line copy];
+    [area lineToPoint:NSMakePoint(NSMaxX(chart), NSMinY(chart))];
+    [area lineToPoint:NSMakePoint(firstX, NSMinY(chart))];
+    [area closePath];
+    NSGradient *gradient = [[NSGradient alloc]
+        initWithStartingColor:[color colorWithAlphaComponent:0.5]
+                  endingColor:[color colorWithAlphaComponent:0.1]];
+    [gradient drawInBezierPath:area angle:90];
+    [line setLineWidth:1.5];
+    [line setLineJoinStyle:NSLineJoinStyleRound];
+    [color set];
+    [line stroke];
+  }
+  if (line2.elementCount > 1) {
+    [line2 setLineWidth:1.2];
+    CGFloat dash[2] = {3, 2};
+    [line2 setLineDash:dash count:2 phase:0];
+    [[color colorWithAlphaComponent:0.6] set];
+    [line2 stroke];
+  }
+  [NSGraphicsContext restoreGraphicsState];
+
+  if (g_historyCount > 0) {
+    if (line2) {
+      [[color colorWithAlphaComponent:0.6] set];
+      NSBezierPath *ring = [NSBezierPath
+          bezierPathWithOvalInRect:NSMakeRect(head2.x - 2, head2.y - 2, 4, 4)];
+      [ring setLineWidth:1.2];
+      [ring stroke];
+    }
+    [color set];
+    [[NSBezierPath
+        bezierPathWithOvalInRect:NSMakeRect(head.x - 2.5, head.y - 2.5, 5, 5)]
+        fill];
+  }
+
+  NSFont *labelFont = [NSFont systemFontOfSize:14 weight:NSFontWeightBold];
+  NSDictionary *labelAttrs = @{
+    NSFontAttributeName : labelFont,
+    NSForegroundColorAttributeName : color
+  };
+  [label drawAtPoint:NSMakePoint(padL + 2, h - padT + 2)
+      withAttributes:labelAttrs];
+  NSFont *valFont = [NSFont monospacedDigitSystemFontOfSize:15
+                                                     weight:NSFontWeightBold];
+  NSDictionary *valAttrs = @{
+    NSFontAttributeName : valFont,
+    NSForegroundColorAttributeName : menuBarLabelColor()
+  };
+  CGFloat valRight = w - 6;
+  if (secondaryValue.length > 0) {
+    NSDictionary *dimAttrs = @{
+      NSFontAttributeName : valFont,
+      NSForegroundColorAttributeName : labelDimColor()
+    };
+    NSSize s2 = [secondaryValue sizeWithAttributes:dimAttrs];
+    [secondaryValue drawAtPoint:NSMakePoint(valRight - s2.width, h - padT + 2)
+                 withAttributes:dimAttrs];
+    valRight -= s2.width + 10;
+  }
+  NSSize valSize = [value sizeWithAttributes:valAttrs];
+  [value drawAtPoint:NSMakePoint(valRight - valSize.width, h - padT + 2)
+      withAttributes:valAttrs];
+  if (autoScale) {
+    NSDictionary *scaleAttrs = @{
+      NSFontAttributeName :
+          [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightRegular],
+      NSForegroundColorAttributeName : labelDimColor()
+    };
+    NSString *top = scale.unit == ChartUnitWatts
+                        ? [NSString stringWithFormat:@"%.0f W", maxVal]
+                        : formatThroughput(maxVal);
+    NSSize ss = [top sizeWithAttributes:scaleAttrs];
+    [top drawAtPoint:NSMakePoint(padL + 2, NSMaxY(chart) - ss.height)
+        withAttributes:scaleAttrs];
+  }
+}
+
+// Readout of the memory graph, e.g. "45.2 / 128 GB"; set with each sample.
+static NSString *g_memoryChartValue = nil;
 
 // The arrows tie the rows to the two readouts of the network graph.
 static NSString *netDownLabel(void) {
@@ -1712,6 +1828,7 @@ static void persistConfig(void) {
             g_config.show_effective, g_config.show_cpu_cores,
             g_config.show_temp_fans, g_config.gpu_area,
             g_config.font_size, g_config.power_font_size,
+            g_config.history_minutes,
             g_config.item_spacing, g_config.system_colors, g_config.cpu_color,
             g_config.gpu_color, g_config.ane_color, g_config.mem_color,
             g_config.label_color);
@@ -1956,9 +2073,10 @@ static void layoutPanel(void) {
   y = top - columnsH - kPanelSectionGap - kPanelRowH;
   MactopLabelView *history = (MactopLabelView *)g_panelHistoryHeader.view;
   [history setRowWidth:contentW];
+  history.label.stringValue = historyHeaderTitle();
   [history setFrameOrigin:NSMakePoint(kPanelPad, y)];
   for (NSUInteger i = 0; i < g_panelSparks.count; i++) {
-    MactopImageView *spark = (MactopImageView *)g_panelSparks[i].view;
+    MactopChartView *spark = (MactopChartView *)g_panelSparks[i].view;
     [spark setCellWidth:sparkW];
     [spark setFrameOrigin:NSMakePoint(kPanelPad + kPanelRowInset +
                                           (i % 2) * (sparkW + kPanelColGap),
@@ -1982,10 +2100,36 @@ static void layoutPanel(void) {
   }
 }
 
+// How often the graphs are redrawn while the panel is open. They scroll by
+// a few pixels per second at most, so this is enough for the motion to look
+// continuous; a higher rate costs CPU without being visible. Nothing is
+// redrawn while the panel is closed.
+static const NSTimeInterval kPanelFrameInterval = 1.0 / 12.0;
+static NSTimer *g_panelFrameTimer = nil;
+
+static void invalidateCharts(void) {
+  for (MactopRow *row in g_panelSparks)
+    row.view.needsDisplay = YES;
+}
+
+static NSString *historyHeaderTitle(void) {
+  static NSDateComponentsFormatter *formatter = nil;
+  if (!formatter) {
+    formatter = [[NSDateComponentsFormatter alloc] init];
+    formatter.unitsStyle = NSDateComponentsFormatterUnitsStyleShort;
+    formatter.allowedUnits = NSCalendarUnitMinute;
+  }
+  NSString *span = [formatter stringFromTimeInterval:historyWindowSeconds()];
+  return [NSString stringWithFormat:@"%@  \u00B7  %@", localize(@"Menu_HISTORY"),
+                                    span ?: @""];
+}
+
 static void closePanel(void) {
   if (!g_panel || !g_panel.visible)
     return;
   [g_panel orderOut:nil];
+  [g_panelFrameTimer invalidate];
+  g_panelFrameTimer = nil;
   if (g_panelClickMonitor) {
     [NSEvent removeMonitor:g_panelClickMonitor];
     g_panelClickMonitor = nil;
@@ -2001,6 +2145,17 @@ static void showPanel(void) {
   positionPanel();
   [g_panel makeKeyAndOrderFront:nil];
   [g_delegate.statusItem.button highlight:YES];
+  if (!g_panelFrameTimer) {
+    g_panelFrameTimer =
+        [NSTimer timerWithTimeInterval:kPanelFrameInterval
+                               repeats:YES
+                                 block:^(NSTimer *timer) {
+                                   invalidateCharts();
+                                 }];
+    g_panelFrameTimer.tolerance = kPanelFrameInterval / 4;
+    [[NSRunLoop mainRunLoop] addTimer:g_panelFrameTimer
+                              forMode:NSRunLoopCommonModes];
+  }
   if (!g_panelClickMonitor) {
     g_panelClickMonitor = [NSEvent
         addGlobalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown |
@@ -2122,23 +2277,84 @@ static void buildMenu(void) {
     g_delegate.fanSepItem = [[MactopRow alloc] init];
 
     g_panelHistoryHeader = makeHeaderItem(localize(@"Menu_HISTORY"));
-    g_delegate.cpuSparkItem = makeSparkItem(
-        drawSparklineChart(cpuHistory, SPARKLINE_HISTORY_SIZE, cpuColor(),
-                           localize(@"Menu_CPU"), 0, nil));
-    g_delegate.gpuSparkItem = makeSparkItem(
-        drawSparklineChart(gpuHistory, SPARKLINE_HISTORY_SIZE, gpuColor(),
-                           localize(@"Menu_GPU"), 0, nil));
-    g_delegate.aneSparkItem = makeSparkItem(
-        drawSparklineChart(aneHistory, SPARKLINE_HISTORY_SIZE, aneColor(),
-                           localize(@"Overlay_ANE"), 0, nil));
-    g_delegate.memSparkItem = makeSparkItem(
-        drawSparklineChart(memHistory, SPARKLINE_HISTORY_SIZE, memColor(),
-                           localize(@"Menu_RAM"), 0, @"0.0 / 0 GB"));
-
-    g_delegate.diskSparkItem = makeSparkItem(drawDiskChart());
-    g_delegate.netSparkItem = makeSparkItem(drawNetworkChart());
-    g_delegate.powerSparkItem = makeSparkItem(drawPowerChart());
-    g_delegate.thermalSparkItem = makeSparkItem(drawThermalChart());
+    g_delegate.cpuSparkItem =
+        makeChartItem(^(MactopChartView *view, NSSize size) {
+          drawHistory(view, size, SeriesCPU, kNoSeries, cpuColor(),
+                      localize(@"Menu_CPU"),
+                      [NSString stringWithFormat:@"%.1f%%",
+                                                 historyLatest(SeriesCPU)],
+                      nil, kChartPercent);
+        });
+    g_delegate.gpuSparkItem =
+        makeChartItem(^(MactopChartView *view, NSSize size) {
+          drawHistory(view, size, SeriesGPU, kNoSeries, gpuColor(),
+                      localize(@"Menu_GPU"),
+                      [NSString stringWithFormat:@"%.1f%%",
+                                                 historyLatest(SeriesGPU)],
+                      nil, kChartPercent);
+        });
+    g_delegate.aneSparkItem =
+        makeChartItem(^(MactopChartView *view, NSSize size) {
+          drawHistory(view, size, SeriesANE, kNoSeries, aneColor(),
+                      localize(@"Overlay_ANE"),
+                      [NSString stringWithFormat:@"%.1f%%",
+                                                 historyLatest(SeriesANE)],
+                      nil, kChartPercent);
+        });
+    g_delegate.memSparkItem =
+        makeChartItem(^(MactopChartView *view, NSSize size) {
+          drawHistory(view, size, SeriesMem, kNoSeries, memColor(),
+                      localize(@"Menu_RAM"), g_memoryChartValue ?: @"", nil,
+                      kChartPercent);
+        });
+    g_delegate.diskSparkItem =
+        makeChartItem(^(MactopChartView *view, NSSize size) {
+          drawHistory(
+              view, size, SeriesDiskRead, SeriesDiskWrite,
+              [NSColor systemYellowColor], chartTitle(@"Menu_DISK"),
+              [NSString
+                  stringWithFormat:@"R %@", formatThroughput(historyLatest(
+                                                SeriesDiskRead))],
+              [NSString
+                  stringWithFormat:@"W %@", formatThroughput(historyLatest(
+                                                SeriesDiskWrite))],
+              kChartThroughput);
+        });
+    g_delegate.netSparkItem =
+        makeChartItem(^(MactopChartView *view, NSSize size) {
+          drawHistory(
+              view, size, SeriesNetIn, SeriesNetOut, [NSColor systemBlueColor],
+              chartTitle(@"Menu_NETWORK"),
+              [NSString stringWithFormat:@"↓ %@",
+                                         formatThroughput(
+                                             historyLatest(SeriesNetIn))],
+              [NSString stringWithFormat:@"↑ %@",
+                                         formatThroughput(
+                                             historyLatest(SeriesNetOut))],
+              kChartThroughput);
+        });
+    g_delegate.powerSparkItem =
+        makeChartItem(^(MactopChartView *view, NSSize size) {
+          drawHistory(
+              view, size, SeriesPowerTotal, SeriesPowerSystem,
+              [NSColor systemTealColor], chartTitle(@"Menu_POWER"),
+              [NSString
+                  stringWithFormat:@"%.1f W", historyLatest(SeriesPowerTotal)],
+              [NSString
+                  stringWithFormat:@"%.1f W", historyLatest(SeriesPowerSystem)],
+              kChartWatts);
+        });
+    g_delegate.thermalSparkItem =
+        makeChartItem(^(MactopChartView *view, NSSize size) {
+          drawHistory(
+              view, size, SeriesCPUTemp, SeriesGPUTemp, [NSColor systemRedColor],
+              chartTitle(@"Menu_Thermal").localizedUppercaseString,
+              [NSString stringWithFormat:@"%@ %.0f°", localize(@"Menu_CPU"),
+                                         historyLatest(SeriesCPUTemp)],
+              [NSString stringWithFormat:@"%@ %.0f°", localize(@"Menu_GPU"),
+                                         historyLatest(SeriesGPUTemp)],
+              kChartCelsius);
+        });
 
     g_panelColumns = @[
       @[
@@ -2373,23 +2589,25 @@ void cleanupMenuBar(void) {
                                               : metrics.cpu_percent;
     double gpuShown = g_config.show_effective ? metrics.gpu_effective_percent
                                               : metrics.gpu_percent;
-    pushHistory(cpuHistory, cpuShown);
-    pushHistory(gpuHistory, gpuShown);
-    pushHistory(aneHistory, metrics.ane_percent);
     double memPct = 0;
     if (metrics.mem_total_bytes > 0) {
       memPct = (double)metrics.mem_used_bytes /
                (double)metrics.mem_total_bytes * 100.0;
     }
-    pushHistory(memHistory, memPct);
-    pushHistory(netInHistory, metrics.net_in_bytes_per_sec);
-    pushHistory(netOutHistory, metrics.net_out_bytes_per_sec);
-    pushHistory(diskReadHistory, metrics.disk_read_kb_per_sec * 1024.0);
-    pushHistory(diskWriteHistory, metrics.disk_write_kb_per_sec * 1024.0);
-    pushHistory(powerTotalHistory, metrics.total_watts);
-    pushHistory(powerSystemHistory, metrics.package_watts);
-    pushHistory(cpuTempHistory, metrics.cpu_temp);
-    pushHistory(gpuTempHistory, metrics.gpu_temp);
+    double sample[SeriesCount];
+    sample[SeriesCPU] = cpuShown;
+    sample[SeriesGPU] = gpuShown;
+    sample[SeriesANE] = metrics.ane_percent;
+    sample[SeriesMem] = memPct;
+    sample[SeriesNetIn] = metrics.net_in_bytes_per_sec;
+    sample[SeriesNetOut] = metrics.net_out_bytes_per_sec;
+    sample[SeriesDiskRead] = metrics.disk_read_kb_per_sec * 1024.0;
+    sample[SeriesDiskWrite] = metrics.disk_write_kb_per_sec * 1024.0;
+    sample[SeriesPowerTotal] = metrics.total_watts;
+    sample[SeriesPowerSystem] = metrics.package_watts;
+    sample[SeriesCPUTemp] = metrics.cpu_temp;
+    sample[SeriesGPUTemp] = metrics.gpu_temp;
+    historyPush(sample);
 
     g_coreClusters[0] = metrics.e_core_count;
     g_coreClusters[1] = metrics.p_core_count;
@@ -2564,33 +2782,8 @@ void cleanupMenuBar(void) {
     [v setTwoToneLabel:localize(@"Menu_Thermal")
                  value:[NSString stringWithUTF8String:metrics.thermal_state]];
 
-    // Sparklines
-    MactopImageView *iv = (MactopImageView *)self.cpuSparkItem.view;
-    iv.imageView.image =
-        drawSparklineChart(cpuHistory, SPARKLINE_HISTORY_SIZE, cpuColor(),
-                           localize(@"Menu_CPU"), cpuShown, nil);
-    iv = (MactopImageView *)self.gpuSparkItem.view;
-    iv.imageView.image =
-        drawSparklineChart(gpuHistory, SPARKLINE_HISTORY_SIZE, gpuColor(),
-                           localize(@"Menu_GPU"), gpuShown, nil);
-    iv = (MactopImageView *)self.aneSparkItem.view;
-    iv.imageView.image =
-        drawSparklineChart(aneHistory, SPARKLINE_HISTORY_SIZE, aneColor(),
-                           localize(@"Overlay_ANE"), metrics.ane_percent, nil);
-    NSString *memValStr =
+    g_memoryChartValue =
         [NSString stringWithFormat:@"%.1f / %.0f GB", memUsedGB, memTotalGB];
-    iv = (MactopImageView *)self.memSparkItem.view;
-    iv.imageView.image =
-        drawSparklineChart(memHistory, SPARKLINE_HISTORY_SIZE, memColor(),
-                           localize(@"Menu_RAM"), memPct, memValStr);
-    iv = (MactopImageView *)self.diskSparkItem.view;
-    iv.imageView.image = drawDiskChart();
-    iv = (MactopImageView *)self.netSparkItem.view;
-    iv.imageView.image = drawNetworkChart();
-    iv = (MactopImageView *)self.powerSparkItem.view;
-    iv.imageView.image = drawPowerChart();
-    iv = (MactopImageView *)self.thermalSparkItem.view;
-    iv.imageView.image = drawThermalChart();
 
     // Fan data — show/hide individual items based on count
     MactopRow *fanItems[4] = {self.fan0Item, self.fan1Item, self.fan2Item, self.fan3Item};
