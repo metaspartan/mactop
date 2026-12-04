@@ -74,6 +74,7 @@ typedef struct {
   int show_cpu_cores;
   int font_size;
   int power_font_size;
+  int item_spacing;
   int system_colors;
   char cpu_color[8];
   char gpu_color[8];
@@ -89,7 +90,7 @@ extern void GoSaveMenuBarConfig(int statusBarWidth, int statusBarHeight,
                                 int showMem, int showPower, int showPercent,
                                 int showEffective, int showCPUCores,
                                 int fontSize, int powerFontSize,
-                                int systemColors,
+                                int itemSpacing, int systemColors,
                                 const char *cpuHex, const char *gpuHex,
                                 const char *aneHex, const char *memHex,
                                 const char *labelHex);
@@ -110,6 +111,7 @@ static menubar_config_t g_config = {
     .show_cpu_cores = 0,
     .font_size = 10,
     .power_font_size = 11,
+    .item_spacing = 6,
     .system_colors = 1,
     .cpu_color = "",
     .gpu_color = "",
@@ -445,6 +447,8 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSTextField *widthLabel;
 @property(strong) NSSlider *heightSlider;
 @property(strong) NSTextField *heightLabel;
+@property(strong) NSSlider *spacingSlider;
+@property(strong) NSTextField *spacingLabel;
 @property(strong) NSSlider *fontSizeSlider;
 @property(strong) NSTextField *fontSizeLabel;
 @property(strong) NSSlider *powerFontSlider;
@@ -460,7 +464,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 
 - (instancetype)init {
   CGFloat w = 320;
-  CGFloat h = 638;
+  CGFloat h = 692;
   NSRect frame = NSMakeRect(0, 0, w, h);
   NSWindow *window = [[NSWindow alloc]
       initWithContentRect:frame
@@ -589,6 +593,24 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   _heightLabel = [NSTextField labelWithString:@"18"];
   _heightLabel.frame = NSMakeRect(x + 190, y, 50, lh);
   [view addSubview:_heightLabel];
+  y -= 32;
+
+  // Spacing between the bars and the wattage text
+  NSTextField *spl = [NSTextField labelWithString:localize(@"Menu_ItemSpacing")];
+  spl.frame = NSMakeRect(x, y, lw, lh);
+  [view addSubview:spl];
+  y -= 22;
+
+  _spacingSlider = [[NSSlider alloc] initWithFrame:NSMakeRect(x, y, 180, lh)];
+  _spacingSlider.minValue = 0;
+  _spacingSlider.maxValue = 24;
+  _spacingSlider.target = self;
+  _spacingSlider.action = @selector(sliderChanged:);
+  [view addSubview:_spacingSlider];
+
+  _spacingLabel = [NSTextField labelWithString:@"6"];
+  _spacingLabel.frame = NSMakeRect(x + 190, y, 50, lh);
+  [view addSubview:_spacingLabel];
   y -= 32;
 
   // Font Size (Bars)
@@ -739,6 +761,10 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   _heightLabel.stringValue =
       [NSString stringWithFormat:@"%d", g_config.status_bar_height];
 
+  _spacingSlider.integerValue = g_config.item_spacing;
+  _spacingLabel.stringValue =
+      [NSString stringWithFormat:@"%d", g_config.item_spacing];
+
   _fontSizeSlider.integerValue = g_config.font_size;
   _fontSizeLabel.stringValue =
       [NSString stringWithFormat:@"%d", g_config.font_size];
@@ -786,6 +812,10 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   g_config.status_bar_height = _heightSlider.intValue;
   _heightLabel.stringValue =
       [NSString stringWithFormat:@"%d", g_config.status_bar_height];
+
+  g_config.item_spacing = _spacingSlider.intValue;
+  _spacingLabel.stringValue =
+      [NSString stringWithFormat:@"%d", g_config.item_spacing];
 
   g_config.font_size = _fontSizeSlider.intValue;
   _fontSizeLabel.stringValue =
@@ -990,7 +1020,7 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   if (h < powerFontSize + 4)
     h = powerFontSize + 4;
 
-  CGFloat gap = 6;
+  CGFloat gap = (CGFloat)(g_config.item_spacing >= 0 ? g_config.item_spacing : 6);
   CGFloat barH = h - 10; // Scale bar thickness with height
   if (barH < 4)
     barH = 4;
@@ -1176,7 +1206,7 @@ static void persistConfig(void) {
             g_config.show_memory, g_config.show_power, g_config.show_percent,
             g_config.show_effective, g_config.show_cpu_cores,
             g_config.font_size, g_config.power_font_size,
-            g_config.system_colors, g_config.cpu_color,
+            g_config.item_spacing, g_config.system_colors, g_config.cpu_color,
             g_config.gpu_color, g_config.ane_color, g_config.mem_color,
             g_config.label_color);
       });

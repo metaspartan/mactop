@@ -362,6 +362,7 @@ Menu_ShowWattageInMenuBar = "إظهار الاستهلاك في شريط الق�
 Menu_ShowPercentages = "إظهار النسب المئوية"
 Menu_StatusBarWidth = "عرض شريط الحالة:"
 Menu_StatusBarHeight = "ارتفاع شريط الحالة:"
+Menu_ItemSpacing = "المسافة بين العناصر:"
 Menu_BarFontSize = "حجم خط الشريط:"
 Menu_WattageFontSize = "حجم خط الاستهلاك:"
 Menu_Colors = "الألوان:"

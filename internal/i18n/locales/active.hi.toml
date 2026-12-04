@@ -362,6 +362,7 @@ Menu_ShowWattageInMenuBar = "मेनू बार में वॉटेज �
 Menu_ShowPercentages = "प्रतिशत दिखाएँ"
 Menu_StatusBarWidth = "स्टेटस बार चौड़ाई:"
 Menu_StatusBarHeight = "स्टेटस बार ऊँचाई:"
+Menu_ItemSpacing = "आइटम के बीच दूरी:"
 Menu_BarFontSize = "बार फ़ॉन्ट आकार:"
 Menu_WattageFontSize = "वॉटेज फ़ॉन्ट आकार:"
 Menu_Colors = "रंग:"

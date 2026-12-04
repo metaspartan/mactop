@@ -68,6 +68,7 @@ typedef struct {
     int show_cpu_cores;
     int font_size;
     int power_font_size;
+    int item_spacing;
     int system_colors;
     char cpu_color[8];
     char gpu_color[8];
@@ -165,6 +166,10 @@ func applyMenuBarConfig() {
 	ccfg.show_cpu_cores = boolToInt(mbCfg.ShowCPUCores, 0)
 	ccfg.font_size = C.int(mbCfg.FontSize)
 	ccfg.power_font_size = C.int(mbCfg.PowerFontSize)
+	ccfg.item_spacing = C.int(defaultMenuBarItemSpacing)
+	if mbCfg.ItemSpacing != nil && *mbCfg.ItemSpacing >= 0 {
+		ccfg.item_spacing = C.int(*mbCfg.ItemSpacing)
+	}
 	ccfg.system_colors = boolToInt(mbCfg.SystemColors, 1)
 	copyColorToCBuf(&ccfg.cpu_color, mbCfg.CPUColor)
 	copyColorToCBuf(&ccfg.gpu_color, mbCfg.GPUColor)
@@ -184,7 +189,7 @@ func cBoolToPtr(v C.int) *bool {
 //
 //export GoSaveMenuBarConfig
 func GoSaveMenuBarConfig(statusBarWidth, statusBarHeight, sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent, showEffective, showCPUCores,
-	fontSize, powerFontSize, systemColors C.int,
+	fontSize, powerFontSize, itemSpacing, systemColors C.int,
 	cpuHex, gpuHex, aneHex, memHex, labelHex *C.char) {
 	if currentConfig.MenuBar == nil {
 		currentConfig.MenuBar = &MenuBarConfig{}
@@ -212,6 +217,10 @@ func GoSaveMenuBarConfig(statusBarWidth, statusBarHeight, sparklineWidth, sparkl
 	m.ShowEffective = cBoolToPtr(showEffective)
 	m.ShowCPUCores = cBoolToPtr(showCPUCores)
 	m.SystemColors = cBoolToPtr(systemColors)
+	if itemSpacing >= 0 {
+		spacing := int(itemSpacing)
+		m.ItemSpacing = &spacing
+	}
 
 	if fontSize > 0 {
 		m.FontSize = int(fontSize)

@@ -58,6 +58,7 @@ type MenuBarConfig struct {
 	ShowEffective   *bool  `json:"show_effective,omitempty"`    // CPU and GPU bars, percentages and history show frequency-adjusted (effective) usage instead of plain usage (default: false)
 	FontSize        int    `json:"font_size,omitempty"`         // Font size for status bars (px, default: 10)
 	PowerFontSize   int    `json:"power_font_size,omitempty"`   // Font size for power watts (px, default: 11)
+	ItemSpacing     *int   `json:"item_spacing,omitempty"`      // Gap between the bars and the wattage text in the status item (px, 0 is valid, default: 6)
 	CPUColor        string `json:"cpu_color,omitempty"`         // Hex color for CPU bar (default: systemGreen)
 	GPUColor        string `json:"gpu_color,omitempty"`         // Hex color for GPU bar (default: systemCyan)
 	ANEColor        string `json:"ane_color,omitempty"`         // Hex color for ANE bar (default: systemPurple)
@@ -105,6 +106,10 @@ func intOrDefault(v, def int) int {
 	return def
 }
 
+// defaultMenuBarItemSpacing is the gap between status item sections when
+// the config does not set one.
+const defaultMenuBarItemSpacing = 6
+
 // loadMenuBarConfig returns the menu bar config with defaults applied
 func loadMenuBarConfig() MenuBarConfig {
 	cfg := MenuBarConfig{
@@ -125,6 +130,9 @@ func loadMenuBarConfig() MenuBarConfig {
 	cfg.SparklineHeight = intOrDefault(m.SparklineHeight, cfg.SparklineHeight)
 	cfg.FontSize = intOrDefault(m.FontSize, cfg.FontSize)
 	cfg.PowerFontSize = intOrDefault(m.PowerFontSize, cfg.PowerFontSize)
+	if m.ItemSpacing != nil {
+		cfg.ItemSpacing = m.ItemSpacing
+	}
 	if m.ShowCPU != nil {
 		cfg.ShowCPU = m.ShowCPU
 	}

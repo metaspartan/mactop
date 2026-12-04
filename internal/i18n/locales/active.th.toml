@@ -362,6 +362,7 @@ Menu_ShowWattageInMenuBar = "แสดงวัตต์ในแถบเมน
 Menu_ShowPercentages = "แสดงเปอร์เซ็นต์"
 Menu_StatusBarWidth = "ความกว้างแถบสถานะ:"
 Menu_StatusBarHeight = "ความสูงแถบสถานะ:"
+Menu_ItemSpacing = "ระยะห่างระหว่างรายการ:"
 Menu_BarFontSize = "ขนาดตัวอักษรแถบ:"
 Menu_WattageFontSize = "ขนาดตัวอักษรวัตต์:"
 Menu_Colors = "สี:"
