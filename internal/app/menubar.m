@@ -1749,28 +1749,68 @@ static double historyMean(int series, double from, double to) {
 // Width in pixels of the span of time one point of a dense graph stands for.
 static const CGFloat kHistoryBucketPx = 3;
 
-// Points of one series over [end - window, end] for a plot `width` pixels
-// wide, ending exactly at `end`. While the samples are sparse each is a
-// point, and the line ends at the interpolated current value. Once there
+// The time axis of a graph. The plot ends at `end` and covers `window`
+// seconds. The latest `detail` seconds are the part one actually watches,
+// and on a long window they would be a few pixels at the edge, so they get
+// `detailWidth` pixels to themselves and the time before them is fitted
+// into what is left. With detail == 0 the axis is uniform.
+typedef struct {
+  double end;
+  double window;
+  double detail;
+  CGFloat width;
+  CGFloat detailWidth;
+} history_axis_t;
+
+static const double kHistoryDetailSeconds = 30;
+static const CGFloat kHistoryDetailShare = 0.25;
+
+static history_axis_t historyAxis(double end, CGFloat width) {
+  history_axis_t axis = {end, historyWindowSeconds(), 0, width, 0};
+  // Only when it magnifies: on a short window a uniform axis already gives
+  // the latest seconds this share of the plot or more.
+  if (axis.window * kHistoryDetailShare > kHistoryDetailSeconds) {
+    axis.detail = kHistoryDetailSeconds;
+    axis.detailWidth = round(width * kHistoryDetailShare);
+  }
+  return axis;
+}
+
+// How far left of the plot's right edge the moment `t` is, in pixels.
+static CGFloat historyAxisOffset(history_axis_t axis, double t) {
+  double age = axis.end - t;
+  if (axis.detail <= 0)
+    return age * axis.width / axis.window;
+  if (age <= axis.detail)
+    return age * axis.detailWidth / axis.detail;
+  return axis.detailWidth + (age - axis.detail) *
+                                (axis.width - axis.detailWidth) /
+                                (axis.window - axis.detail);
+}
+
+// Points of one series over (from, to] for a stretch of plot `width` pixels
+// wide, ending exactly at `to`. While the samples are sparse each is a
+// point, and the stretch ends at the interpolated value at `to`. Once there
 // are more samples than pixels, a long window turns every small swing into
 // a spike a pixel wide and the graph into noise, so the samples are averaged
-// over spans of time a few pixels wide and the line ends at the mean of the
-// last such span. The spans are aligned to absolute time, so a point does
-// not change as the graph scrolls.
-static void historyLine(int series, double end, double window, CGFloat width,
-                        history_line_t *line) {
-  line->count = 0;
-  if (g_historyCount == 0 || width <= 0)
+// over spans of time a few pixels wide and the stretch ends at the mean of
+// the last such span. The spans are aligned to absolute time, so a point
+// does not change as the graph scrolls. With `leadIn` the one sample before
+// `from` is kept, so the line enters from the left edge instead of starting
+// in mid-air.
+static void historyLineStretch(int series, double from, double to,
+                               CGFloat width, BOOL leadIn,
+                               history_line_t *line) {
+  if (to <= from || width <= 0)
     return;
-  double start = end - window;
-  int inWindow = 0;
+  int inside = 0;
   for (int i = 0; i < g_historyCount; i++) {
     double t = g_historyTime[historySlot(i)];
-    if (t >= start && t <= end)
-      inWindow++;
+    if (t > from && t <= to)
+      inside++;
   }
-  BOOL reduce = inWindow > width * 1.5;
-  double bucket = window / width * kHistoryBucketPx;
+  BOOL reduce = inside > width * 1.5;
+  double bucket = (to - from) / width * kHistoryBucketPx;
   long bucketIndex = 0;
   double bucketSum = 0;
   int bucketCount = 0;
@@ -1778,12 +1818,11 @@ static void historyLine(int series, double end, double window, CGFloat width,
   for (int i = 0; i < g_historyCount; i++) {
     int slot = historySlot(i);
     double t = g_historyTime[slot];
-    if (t > end)
+    if (t > to)
       break;
-    // Keep the one sample just before the window so the line enters from
-    // the left edge instead of starting in mid-air.
-    if (t < start && i + 1 < g_historyCount &&
-        g_historyTime[historySlot(i + 1)] < start)
+    if (t <= from &&
+        !(leadIn && (i + 1 == g_historyCount ||
+                     g_historyTime[historySlot(i + 1)] > from)))
       continue;
     double v = g_history[series][slot];
     if (!reduce) {
@@ -1792,7 +1831,8 @@ static void historyLine(int series, double end, double window, CGFloat width,
     }
     long index = (long)floor(t / bucket);
     if (bucketCount > 0 && index != bucketIndex) {
-      historyLineAdd(line, (bucketIndex + 0.5) * bucket,
+      double centre = (bucketIndex + 0.5) * bucket;
+      historyLineAdd(line, leadIn ? centre : MAX(centre, from),
                      bucketSum / bucketCount);
       bucketSum = 0;
       bucketCount = 0;
@@ -1802,10 +1842,24 @@ static void historyLine(int series, double end, double window, CGFloat width,
     bucketCount++;
   }
   // The span still filling gets no point of its own: its mean would jump
-  // about with every sample. The end of the line covers it instead.
-  historyLineAdd(line, end,
-                 reduce ? historyMean(series, end - bucket, end)
-                        : historyValueAt(series, end));
+  // about with every sample. The end of the stretch covers it instead.
+  historyLineAdd(line, to,
+                 reduce ? historyMean(series, to - bucket, to)
+                        : historyValueAt(series, to));
+}
+
+// Points of one series along the axis: the fitted stretch, then the detailed
+// one. Each is reduced on its own, so the detailed one stays sample by
+// sample while the rest is averaged.
+static void historyLine(int series, history_axis_t axis, history_line_t *line) {
+  line->count = 0;
+  if (g_historyCount == 0)
+    return;
+  double split = axis.end - axis.detail;
+  historyLineStretch(series, axis.end - axis.window, split,
+                     axis.width - axis.detailWidth, YES, line);
+  if (axis.detail > 0)
+    historyLineStretch(series, split, axis.end, axis.detailWidth, NO, line);
 }
 
 // Largest value on a line since `from`, never below `floor`.
@@ -1819,17 +1873,16 @@ static double historyLineMax(const history_line_t *line, double from,
   return max;
 }
 
-// A line drawn inside `chart`, whose right edge is `end`. `head` is where
-// it ends, `firstX` where it starts.
-static NSBezierPath *historyLinePath(const history_line_t *line, double end,
-                                     double window, NSRect chart,
+// A line drawn inside `chart` along `axis`. `head` is where it ends,
+// `firstX` where it starts.
+static NSBezierPath *historyLinePath(const history_line_t *line,
+                                     history_axis_t axis, NSRect chart,
                                      double minVal, double maxVal,
                                      NSPoint *head, CGFloat *firstX) {
   NSBezierPath *path = [NSBezierPath bezierPath];
-  double pxPerSec = chart.size.width / window;
   NSPoint point = NSMakePoint(NSMaxX(chart), NSMinY(chart));
   for (int i = 0; i < line->count; i++) {
-    point = NSMakePoint(NSMaxX(chart) - (end - line->t[i]) * pxPerSec,
+    point = NSMakePoint(NSMaxX(chart) - historyAxisOffset(axis, line->t[i]),
                         NSMinY(chart) +
                             chartFraction(line->v[i], minVal, maxVal) *
                                 chart.size.height);
@@ -1875,15 +1928,16 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
   CGFloat padL = 4, padR = scale.bare ? kChartBarePadR : chartGutterWidth();
   CGFloat padT = 22, padB = 6;
   NSRect chart = NSMakeRect(padL, padB, w - padL - padR, h - padT - padB);
-  double window = historyWindowSeconds();
   double end = historyShownTime();
 
   // The scales follow the lines as drawn, not the raw samples: a burst that
   // averaging has flattened should not leave the scale towering over it.
   static history_line_t points, points2;
-  historyLine(primary, end, window, chart.size.width, &points);
+  history_axis_t axis = historyAxis(end, chart.size.width);
+  double window = axis.window;
+  historyLine(primary, axis, &points);
   if (secondary != kNoSeries)
-    historyLine(secondary, end, window, chart.size.width, &points2);
+    historyLine(secondary, axis, &points2);
 
   BOOL autoScale = scale.max <= 0;
   BOOL autoAlt = secondary != kNoSeries && scale.altFloor > 0;
@@ -1918,14 +1972,27 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
     [gridLine setLineWidth:0.5];
     [gridLine stroke];
   }
+  // Where the fitted part of the axis gives way to the detailed one.
+  if (axis.detail > 0) {
+    CGFloat sx = NSMaxX(chart) - axis.detailWidth;
+    NSBezierPath *split = [NSBezierPath bezierPath];
+    [split moveToPoint:NSMakePoint(sx, NSMinY(chart))];
+    [split lineToPoint:NSMakePoint(sx, NSMaxY(chart))];
+    [split setLineWidth:1];
+    if (systemColors)
+      [[[NSColor labelColor] colorWithAlphaComponent:0.3] set];
+    else
+      [[NSColor colorWithWhite:1.0 alpha:0.22] set];
+    [split stroke];
+  }
 
   NSPoint head = NSZeroPoint, head2 = NSZeroPoint;
   CGFloat firstX = NSMaxX(chart);
-  NSBezierPath *line = historyLinePath(&points, end, window, chart, minVal,
+  NSBezierPath *line = historyLinePath(&points, axis, chart, minVal,
                                        maxVal, &head, &firstX);
   NSBezierPath *line2 =
       secondary != kNoSeries
-          ? historyLinePath(&points2, end, window, chart,
+          ? historyLinePath(&points2, axis, chart,
                             hasAlt ? altMin : minVal, hasAlt ? altMax : maxVal,
                             &head2, NULL)
           : nil;
