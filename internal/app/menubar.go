@@ -11,6 +11,10 @@ typedef struct {
     double gpu_percent;
     double cpu_effective_percent;
     double gpu_effective_percent;
+    double cpu_freq_percent;
+    double gpu_freq_percent;
+    int cpu_freq_max_mhz;
+    int gpu_freq_max_mhz;
     int core_count;
     double core_percent[64];
     double core_effective_percent[64];
@@ -112,11 +116,18 @@ type MenuBarMetricsPayload struct {
 	CPUPercent     float64        `json:"cpu_percent"`
 	CPUEffective   float64        `json:"cpu_effective"`
 	CoreEffective  []float64      `json:"core_effective"`
+	CPUFreqPercent float64        `json:"cpu_freq_percent"`
+	GPUFreqPercent float64        `json:"gpu_freq_percent"`
+	CPUFreqMaxMHz  int            `json:"cpu_freq_max_mhz"`
+	GPUFreqMaxMHz  int            `json:"gpu_freq_max_mhz"`
 	ThermalState   string         `json:"thermal_state"`
 	ThermalLevel   int            `json:"thermal_level"` // 0=nominal, 1=moderate, 2=heavy, 3=trapping, 4=sleeping
 	RDMAStatus     string         `json:"rdma_status"`
 	TotalPower     float64        `json:"total_power"`
 }
+
+// The top GPU frequency is a property of the chip, so it is read once.
+var menubarGPUMaxMHz = sync.OnceValue(GetGPUMaxFreqMHz)
 
 // Cached values for TUI+menubar dual mode
 var (
@@ -319,6 +330,10 @@ func updateMenuBarFromPayload(p MenuBarMetricsPayload) {
 	cm.gpu_percent = C.double(p.GPUMetrics.ActivePercent)
 	cm.cpu_effective_percent = C.double(p.CPUEffective)
 	cm.gpu_effective_percent = C.double(p.GPUMetrics.EffectiveLoad)
+	cm.cpu_freq_percent = C.double(p.CPUFreqPercent)
+	cm.gpu_freq_percent = C.double(p.GPUFreqPercent)
+	cm.cpu_freq_max_mhz = C.int(p.CPUFreqMaxMHz)
+	cm.gpu_freq_max_mhz = C.int(p.GPUFreqMaxMHz)
 
 	// Per-core usage for the split CPU bar
 	coreCount := len(p.CPUMetrics.CoreUsages)
@@ -475,6 +490,7 @@ func pushMenuBarMetricsToWorker(sm SocMetrics, cpuMetrics CPUMetrics, gpuMetrics
 		return
 	}
 
+	cpuClockMHz, cpuClockMaxMHz := cpuClock(cpuMetrics, sysInfo)
 	payload := MenuBarMetricsPayload{
 		SysInfo:        sysInfo,
 		CPUMetrics:     cpuMetrics,
@@ -485,6 +501,10 @@ func pushMenuBarMetricsToWorker(sm SocMetrics, cpuMetrics CPUMetrics, gpuMetrics
 		CPUPercent:     cpuPercent,
 		CPUEffective:   effectiveCPUUsage(cpuMetrics, sysInfo),
 		CoreEffective:  effectiveCoreUsages(cpuMetrics, sysInfo),
+		CPUFreqPercent: freqPercent(cpuClockMHz, cpuClockMaxMHz),
+		GPUFreqPercent: freqPercent(gpuMetrics.FreqMHz, menubarGPUMaxMHz()),
+		CPUFreqMaxMHz:  cpuClockMaxMHz,
+		GPUFreqMaxMHz:  menubarGPUMaxMHz(),
 		ThermalState:   thermalState,
 		ThermalLevel:   int(getThermalStateLevel()),
 		RDMAStatus:     rdmaStatus,

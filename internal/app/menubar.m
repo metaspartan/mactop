@@ -15,6 +15,10 @@ typedef struct {
   double gpu_percent;
   double cpu_effective_percent;
   double gpu_effective_percent;
+  double cpu_freq_percent;
+  double gpu_freq_percent;
+  int cpu_freq_max_mhz;
+  int gpu_freq_max_mhz;
   int core_count;
   double core_percent[64];
   double core_effective_percent[64];
@@ -130,6 +134,10 @@ static menubar_config_t g_config = {
 typedef enum {
   SeriesCPU,
   SeriesGPU,
+  SeriesCPUPlain,
+  SeriesGPUPlain,
+  SeriesCPUFreq,
+  SeriesGPUFreq,
   SeriesANE,
   SeriesMem,
   SeriesNetIn,
@@ -1528,7 +1536,9 @@ static CGFloat chartFraction(double value, double min, double max) {
 }
 
 // The scale is min..max, labelled on the axis in `unit`. With max <= 0 it is
-// automatic: the largest value in view, never below `floor`.
+// automatic: the largest value in view, never below `floor`. `freqMaxMHz`,
+// when set, adds a second column of labels for a clock plotted on the same
+// scale as a share of that top frequency.
 typedef enum {
   ChartUnitPercent,
   ChartUnitCelsius,
@@ -1540,11 +1550,30 @@ typedef struct {
   double max;
   double floor;
   chart_unit_t unit;
+  double freqMaxMHz;
 } chart_scale_t;
-static const chart_scale_t kChartPercent = {0, 100, 0, ChartUnitPercent};
-static const chart_scale_t kChartThroughput = {0, 0, 1024, ChartUnitThroughput};
-static const chart_scale_t kChartWatts = {0, 0, 5, ChartUnitWatts};
-static const chart_scale_t kChartCelsius = {20, 110, 0, ChartUnitCelsius};
+static const chart_scale_t kChartPercent = {0, 100, 0, ChartUnitPercent, 0};
+static const chart_scale_t kChartThroughput = {0, 0, 1024, ChartUnitThroughput,
+                                               0};
+static const chart_scale_t kChartWatts = {0, 0, 5, ChartUnitWatts, 0};
+static const chart_scale_t kChartCelsius = {20, 110, 0, ChartUnitCelsius, 0};
+
+// Top frequencies of the CPU (mean over cores) and the GPU, from the latest
+// sample; 0 until known.
+static double g_cpuFreqMaxMHz = 0;
+static double g_gpuFreqMaxMHz = 0;
+
+static chart_scale_t chartPercentWithClock(double freqMaxMHz) {
+  chart_scale_t scale = kChartPercent;
+  scale.freqMaxMHz = freqMaxMHz;
+  return scale;
+}
+
+static NSString *chartFrequencyLabel(double mhz) {
+  if (mhz >= 1000)
+    return [NSString stringWithFormat:@"%.1f GHz", mhz / 1000.0];
+  return [NSString stringWithFormat:@"%.0f MHz", mhz];
+}
 
 static NSString *chartAxisLabel(double value, chart_unit_t unit) {
   switch (unit) {
@@ -1566,10 +1595,15 @@ static NSString *chartAxisLabel(double value, chart_unit_t unit) {
 // the same for every graph, so all plots are equally wide and a moment in
 // time sits at the same x in each of them, and it does not move while the
 // numbers change.
+static CGFloat chartClockColumnX(NSDictionary *attrs) {
+  return ceil([@"100%" sizeWithAttributes:attrs].width) + 6;
+}
 static CGFloat chartAxisWidth(NSDictionary *attrs) {
   CGFloat width = 0;
   for (NSString *label in @[ @"100%", @"110\u00B0", @"000 W", @"999.9 MB/s" ])
     width = MAX(width, [label sizeWithAttributes:attrs].width);
+  width = MAX(width, chartClockColumnX(attrs) +
+                         [@"999 MHz" sizeWithAttributes:attrs].width);
   return ceil(width);
 }
 
@@ -1816,6 +1850,14 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
       ty = tickY[i] - 2;
     [tick drawAtPoint:NSMakePoint(NSMaxX(chart) + axisGap, ty)
         withAttributes:axisAttrs];
+    if (scale.freqMaxMHz > 0) {
+      double share = chartFraction(ticks[i], minVal, maxVal);
+      [chartFrequencyLabel(scale.freqMaxMHz * share)
+             drawAtPoint:NSMakePoint(NSMaxX(chart) + axisGap +
+                                         chartClockColumnX(axisAttrs),
+                                     ty)
+          withAttributes:axisAttrs];
+    }
   }
 
   NSFont *labelFont = [NSFont systemFontOfSize:14 weight:NSFontWeightBold];
@@ -2344,13 +2386,21 @@ static void buildMenu(void) {
     g_panelHistoryHeader = makeHeaderItem(localize(@"Menu_HISTORY"));
     g_delegate.cpuSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
-          drawHistory(view, size, SeriesCPU, kNoSeries, cpuColor(),
-                      localize(@"Menu_CPU"), nil, nil, kChartPercent);
+          BOOL effective = g_config.show_effective != 0;
+          drawHistory(view, size, effective ? SeriesCPU : SeriesCPUPlain,
+                      SeriesCPUFreq, cpuColor(), localize(@"Menu_CPU"),
+                      chartTitle(effective ? @"Menu_Effective" : @"Menu_Usage"),
+                      chartTitle(@"Menu_Frequency"),
+                      chartPercentWithClock(g_cpuFreqMaxMHz));
         });
     g_delegate.gpuSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
-          drawHistory(view, size, SeriesGPU, kNoSeries, gpuColor(),
-                      localize(@"Menu_GPU"), nil, nil, kChartPercent);
+          BOOL effective = g_config.show_effective != 0;
+          drawHistory(view, size, effective ? SeriesGPU : SeriesGPUPlain,
+                      SeriesGPUFreq, gpuColor(), localize(@"Menu_GPU"),
+                      chartTitle(effective ? @"Menu_Effective" : @"Menu_Usage"),
+                      chartTitle(@"Menu_Frequency"),
+                      chartPercentWithClock(g_gpuFreqMaxMHz));
         });
     g_delegate.aneSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
@@ -2625,6 +2675,9 @@ void cleanupMenuBar(void) {
     menubar_metrics_t metrics = *mptr;
     // What the bars, percentages and history show for CPU and GPU: plain
     // usage, or usage scaled by current/top frequency when the option is on.
+    // The history keeps both, so switching the option redraws the whole
+    // graph in the other figure instead of leaving it half one, half the
+    // other.
     double cpuShown = g_config.show_effective ? metrics.cpu_effective_percent
                                               : metrics.cpu_percent;
     double gpuShown = g_config.show_effective ? metrics.gpu_effective_percent
@@ -2635,8 +2688,14 @@ void cleanupMenuBar(void) {
                (double)metrics.mem_total_bytes * 100.0;
     }
     double sample[SeriesCount];
-    sample[SeriesCPU] = cpuShown;
-    sample[SeriesGPU] = gpuShown;
+    sample[SeriesCPU] = metrics.cpu_effective_percent;
+    sample[SeriesGPU] = metrics.gpu_effective_percent;
+    sample[SeriesCPUPlain] = metrics.cpu_percent;
+    sample[SeriesGPUPlain] = metrics.gpu_percent;
+    sample[SeriesCPUFreq] = metrics.cpu_freq_percent;
+    sample[SeriesGPUFreq] = metrics.gpu_freq_percent;
+    g_cpuFreqMaxMHz = metrics.cpu_freq_max_mhz;
+    g_gpuFreqMaxMHz = metrics.gpu_freq_max_mhz;
     sample[SeriesANE] = metrics.ane_percent;
     sample[SeriesMem] = memPct;
     sample[SeriesNetIn] = metrics.net_in_bytes_per_sec;

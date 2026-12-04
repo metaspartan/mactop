@@ -400,6 +400,51 @@ func effectiveCoreUsages(c CPUMetrics, sysInfo SystemInfo) []float64 {
 	return out
 }
 
+// freqPercent is a clock as a share of its top DVFS state, 0..100. Unlike
+// clusterFreqRatio it is meant to be shown, so an idle or unknown clock
+// reads 0 instead of "no adjustment".
+func freqPercent(freqMHz, maxFreqMHz int) float64 {
+	if freqMHz <= 0 || maxFreqMHz <= 0 {
+		return 0
+	}
+	if freqMHz >= maxFreqMHz {
+		return 100
+	}
+	return float64(freqMHz) / float64(maxFreqMHz) * 100
+}
+
+// cpuClock is the CPU clock as one number in MHz, with the top it can
+// reach: the clusters' current and top frequencies, each averaged with the
+// cluster's core count as weight - the mean clock of a core. A graph can
+// then plot current/top and still label its scale in real frequency.
+// Clusters whose top frequency is unknown are left out.
+func cpuClock(c CPUMetrics, sysInfo SystemInfo) (freqMHz, maxMHz int) {
+	clusters := []struct{ cores, freq, max int }{
+		{sysInfo.ECoreCount, c.EClusterFreqMHz, c.EClusterMaxMHz},
+		{sysInfo.PCoreCount, c.PClusterFreqMHz, c.PClusterMaxMHz},
+		{sysInfo.SCoreCount, c.SClusterFreqMHz, c.SClusterMaxMHz},
+	}
+	freqSum, maxSum, cores := 0, 0, 0
+	for _, cl := range clusters {
+		if cl.cores <= 0 || cl.max <= 0 {
+			continue
+		}
+		freq := cl.freq
+		if freq < 0 {
+			freq = 0
+		} else if freq > cl.max {
+			freq = cl.max
+		}
+		freqSum += freq * cl.cores
+		maxSum += cl.max * cl.cores
+		cores += cl.cores
+	}
+	if cores == 0 {
+		return 0, 0
+	}
+	return freqSum / cores, maxSum / cores
+}
+
 func coreTypeForIndex(index int, sysInfo SystemInfo) string {
 	if index < sysInfo.ECoreCount {
 		return "e"
