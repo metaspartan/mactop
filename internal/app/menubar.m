@@ -190,6 +190,13 @@ static CGFloat coreBarWidth(int coreCount) {
   return width;
 }
 
+// A stopped fan reads "0RPM" rather than a lone "0": next to a temperature a
+// bare zero is not obviously a fan speed, and the unit fills about the same
+// width as a four-digit reading.
+static NSString *fanSpeedText(int rpm) {
+  return rpm > 0 ? [NSString stringWithFormat:@"%d", rpm] : @"0RPM";
+}
+
 // ---- Panel geometry ----
 // The dropdown is a panel laid out in three columns of rows, a 2x2 grid of
 // history graphs and a row of actions, so it fits on screen without scrolling.
@@ -1316,6 +1323,7 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                                 withString:@"0"
                            startingAtIndex:0] sizeWithAttributes:fanAttrs]
                  .width;
+      fanW = MAX(fanW, [fanSpeedText(0) sizeWithAttributes:fanAttrs].width);
       tempSectionW += fanGap + fanW;
     }
     tempSectionW += tempPadR;
@@ -1373,7 +1381,7 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
           withAttributes:tempAttrs];
     CGFloat fx = x + tempW + fanGap;
     for (int i = 0; i < shownFans; i++) {
-      NSString *fs = [NSString stringWithFormat:@"%d", fanRpm[i]];
+      NSString *fs = fanSpeedText(fanRpm[i]);
       NSSize fsz = [fs sizeWithAttributes:fanAttrs];
       CGFloat fy;
       if (shownFans == 1) {
