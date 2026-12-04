@@ -54,6 +54,7 @@ type MenuBarConfig struct {
 	ShowMemory      *bool  `json:"show_memory,omitempty"`       // Show Memory bar in status bar (default: true)
 	ShowPower       *bool  `json:"show_power,omitempty"`        // Show power watts text (default: true)
 	ShowPercent     *bool  `json:"show_percent,omitempty"`      // Show percentage text next to bars (default: false)
+	ShowEffective   *bool  `json:"show_effective,omitempty"`    // CPU and GPU bars, percentages and history show frequency-adjusted (effective) usage instead of plain usage (default: false)
 	FontSize        int    `json:"font_size,omitempty"`         // Font size for status bars (px, default: 10)
 	PowerFontSize   int    `json:"power_font_size,omitempty"`   // Font size for power watts (px, default: 11)
 	CPUColor        string `json:"cpu_color,omitempty"`         // Hex color for CPU bar (default: systemGreen)
@@ -61,6 +62,7 @@ type MenuBarConfig struct {
 	ANEColor        string `json:"ane_color,omitempty"`         // Hex color for ANE bar (default: systemPurple)
 	MemColor        string `json:"mem_color,omitempty"`         // Hex color for Memory bar (default: systemOrange)
 	LabelColor      string `json:"label_color,omitempty"`       // Hex color for letter labels, percent text, and wattage text (default: system labelColor)
+	SystemColors    *bool  `json:"system_colors,omitempty"`     // Draw the status item as a template image and the dropdown text and history graphs in system label colors, so macOS picks black/white for the backdrop; the hex colors above are ignored (default: true)
 	BarOrder        string `json:"bar_order,omitempty"`         // Comma-separated order of status bar items (default: cpu,gpu,ane,memory)
 }
 
@@ -140,6 +142,9 @@ func loadMenuBarConfig() MenuBarConfig {
 	if m.ShowPercent != nil {
 		cfg.ShowPercent = m.ShowPercent
 	}
+	if m.ShowEffective != nil {
+		cfg.ShowEffective = m.ShowEffective
+	}
 	if m.CPUColor != "" {
 		cfg.CPUColor = m.CPUColor
 	}
@@ -154,6 +159,9 @@ func loadMenuBarConfig() MenuBarConfig {
 	}
 	if m.LabelColor != "" {
 		cfg.LabelColor = m.LabelColor
+	}
+	if m.SystemColors != nil {
+		cfg.SystemColors = m.SystemColors
 	}
 	if m.BarOrder != "" {
 		cfg.BarOrder = m.BarOrder

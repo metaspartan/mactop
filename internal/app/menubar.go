@@ -9,6 +9,8 @@ package app
 typedef struct {
     double cpu_percent;
     double gpu_percent;
+    double cpu_effective_percent;
+    double gpu_effective_percent;
     double ane_percent;
     int gpu_freq_mhz;
     unsigned long long mem_used_bytes;
@@ -59,8 +61,10 @@ typedef struct {
     int show_memory;
     int show_power;
     int show_percent;
+    int show_effective;
     int font_size;
     int power_font_size;
+    int system_colors;
     char cpu_color[8];
     char gpu_color[8];
     char ane_color[8];
@@ -100,6 +104,7 @@ type MenuBarMetricsPayload struct {
 	MemMetrics     MemoryMetrics  `json:"mem_metrics"`
 	TFLOPs         float64        `json:"tflops"`
 	CPUPercent     float64        `json:"cpu_percent"`
+	CPUEffective   float64        `json:"cpu_effective"`
 	ThermalState   string         `json:"thermal_state"`
 	ThermalLevel   int            `json:"thermal_level"` // 0=nominal, 1=moderate, 2=heavy, 3=trapping, 4=sleeping
 	RDMAStatus     string         `json:"rdma_status"`
@@ -151,8 +156,10 @@ func applyMenuBarConfig() {
 	ccfg.show_memory = boolToInt(mbCfg.ShowMemory, 0)
 	ccfg.show_power = boolToInt(mbCfg.ShowPower, 1)
 	ccfg.show_percent = boolToInt(mbCfg.ShowPercent, 0)
+	ccfg.show_effective = boolToInt(mbCfg.ShowEffective, 0)
 	ccfg.font_size = C.int(mbCfg.FontSize)
 	ccfg.power_font_size = C.int(mbCfg.PowerFontSize)
+	ccfg.system_colors = boolToInt(mbCfg.SystemColors, 1)
 	copyColorToCBuf(&ccfg.cpu_color, mbCfg.CPUColor)
 	copyColorToCBuf(&ccfg.gpu_color, mbCfg.GPUColor)
 	copyColorToCBuf(&ccfg.ane_color, mbCfg.ANEColor)
@@ -170,8 +177,8 @@ func cBoolToPtr(v C.int) *bool {
 // GoSaveMenuBarConfig is called from ObjC when settings change
 //
 //export GoSaveMenuBarConfig
-func GoSaveMenuBarConfig(statusBarWidth, statusBarHeight, sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent,
-	fontSize, powerFontSize C.int,
+func GoSaveMenuBarConfig(statusBarWidth, statusBarHeight, sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent, showEffective,
+	fontSize, powerFontSize, systemColors C.int,
 	cpuHex, gpuHex, aneHex, memHex, labelHex *C.char) {
 	if currentConfig.MenuBar == nil {
 		currentConfig.MenuBar = &MenuBarConfig{}
@@ -196,6 +203,8 @@ func GoSaveMenuBarConfig(statusBarWidth, statusBarHeight, sparklineWidth, sparkl
 	m.ShowMemory = cBoolToPtr(showMem)
 	m.ShowPower = cBoolToPtr(showPower)
 	m.ShowPercent = cBoolToPtr(showPercent)
+	m.ShowEffective = cBoolToPtr(showEffective)
+	m.SystemColors = cBoolToPtr(systemColors)
 
 	if fontSize > 0 {
 		m.FontSize = int(fontSize)
@@ -291,6 +300,8 @@ func updateMenuBarFromPayload(p MenuBarMetricsPayload) {
 	// CPU Loading
 	cm.cpu_percent = C.double(p.CPUPercent)
 	cm.gpu_percent = C.double(p.GPUMetrics.ActivePercent)
+	cm.cpu_effective_percent = C.double(p.CPUEffective)
+	cm.gpu_effective_percent = C.double(p.GPUMetrics.EffectiveLoad)
 
 	// Power-based when available, AMC bandwidth-based fallback otherwise
 	// (same logic as the TUI gauge).
@@ -440,6 +451,7 @@ func pushMenuBarMetricsToWorker(sm SocMetrics, cpuMetrics CPUMetrics, gpuMetrics
 		MemMetrics:     getMemoryMetrics(),
 		TFLOPs:         maxFP32TFLOPs,
 		CPUPercent:     cpuPercent,
+		CPUEffective:   effectiveCPUUsage(cpuMetrics, sysInfo),
 		ThermalState:   thermalState,
 		ThermalLevel:   int(getThermalStateLevel()),
 		RDMAStatus:     rdmaStatus,
