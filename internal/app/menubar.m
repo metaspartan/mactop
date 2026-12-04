@@ -144,7 +144,8 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                                    double memPct, double watts,
                                    const double *cores, int coreCount,
                                    double temp, const int *fanRpm,
-                                   int fanCount);
+                                   int fanCount, double cpuBase,
+                                   double gpuBase, const double *coresBase);
 static NSImage *drawSparklineChart(double *history, int count, NSColor *color,
                                    NSString *label, double currentVal,
                                    NSString *valOverride);
@@ -254,6 +255,11 @@ static NSColor *statusTextColor(void) {
 }
 static NSColor *statusBarFillColor(NSColor *configured) {
   return useSystemColors() ? [NSColor blackColor] : configured;
+}
+// The lighter fill drawn under the solid one when a bar shows two values.
+static NSColor *statusBarBaseFillColor(NSColor *configured) {
+  return useSystemColors() ? [NSColor colorWithWhite:0.0 alpha:0.4]
+                           : [configured colorWithAlphaComponent:0.4];
 }
 static NSColor *statusBarTrackColor(void) {
   return useSystemColors() ? [NSColor colorWithWhite:0.0 alpha:0.25]
@@ -1052,11 +1058,29 @@ static NSImage *barIcon(NSString *label, CGFloat pointSize) {
   return nil;
 }
 
+// A second, lighter value drawn under a bar's solid fill: plain usage under
+// effective usage, so "busy but at a low clock" and "really at the limit" can
+// be told apart. pct < 0 means the bar has no second value.
+typedef struct {
+  double pct;
+  const double *cores;
+} bar_base_t;
+static const bar_base_t kNoBarBase = {-1, NULL};
+
+static CGFloat barFillLength(double pct, CGFloat full) {
+  if (pct <= 0)
+    return 0;
+  if (pct > 100)
+    pct = 100;
+  CGFloat len = (pct / 100.0) * full;
+  return len < 1.0 ? 1.0 : len;
+}
+
 // With coreCount > 0 the bar area is split into one column per core, each
 // filling bottom-up; pct is still what the percentage text shows.
 static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
                      CGFloat barY, CGFloat barW, CGFloat barH, int showPercent,
-                     const double *cores, int coreCount) {
+                     const double *cores, int coreCount, bar_base_t base) {
   CGFloat fill = (pct / 100.0) * barW;
   if (fill < 1.0 && pct > 0)
     fill = 1.0;
@@ -1102,10 +1126,15 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
       [statusBarTrackColor() set];
       NSRectFillUsingOperation(NSMakeRect(cx, barY, colW, barH),
                                NSCompositingOperationSourceOver);
-      double cp = cores[i] < 0 ? 0 : (cores[i] > 100 ? 100 : cores[i]);
-      CGFloat colH = (cp / 100.0) * barH;
-      if (colH < 1.0 && cp > 0)
-        colH = 1.0;
+      if (base.cores) {
+        CGFloat baseH = barFillLength(base.cores[i], barH);
+        if (baseH > 0) {
+          [statusBarBaseFillColor(color) set];
+          NSRectFillUsingOperation(NSMakeRect(cx, barY, colW, baseH),
+                                   NSCompositingOperationSourceOver);
+        }
+      }
+      CGFloat colH = barFillLength(cores[i], barH);
       if (colH > 0) {
         [statusBarFillColor(color) set];
         NSRectFillUsingOperation(NSMakeRect(cx, barY, colW, colH),
@@ -1119,6 +1148,15 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
                                         xRadius:2
                                         yRadius:2];
     [track fill];
+
+    CGFloat baseFill = barFillLength(base.pct, barW);
+    if (baseFill > 0) {
+      [statusBarBaseFillColor(color) set];
+      [[NSBezierPath
+          bezierPathWithRoundedRect:NSMakeRect(bx, barY, baseFill, barH)
+                            xRadius:2
+                            yRadius:2] fill];
+    }
 
     if (fill > 0) {
       [statusBarFillColor(color) set];
@@ -1148,7 +1186,8 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                                    double memPct, double watts,
                                    const double *cores, int coreCount,
                                    double temp, const int *fanRpm,
-                                   int fanCount) {
+                                   int fanCount, double cpuBase,
+                                   double gpuBase, const double *coresBase) {
   int barCount = 0;
   if (g_config.show_cpu)
     barCount++;
@@ -1290,22 +1329,23 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
 
   if (g_config.show_cpu) {
     drawHBar(@"C", cpu, cpuColor(), x, (h - cpuBarH) / 2.0, cpuBarW, cpuBarH,
-             g_config.show_percent, cores, splitCores ? coreCount : 0);
+             g_config.show_percent, cores, splitCores ? coreCount : 0,
+             (bar_base_t){cpuBase, splitCores ? coresBase : NULL});
     x += cpuSectionW + gap;
   }
   if (g_config.show_gpu) {
     drawHBar(@"G", gpu, gpuColor(), x, barY, barW, barH, g_config.show_percent,
-             NULL, 0);
+             NULL, 0, (bar_base_t){gpuBase, NULL});
     x += sectionW + gap;
   }
   if (g_config.show_ane) {
     drawHBar(@"A", ane, aneColor(), x, barY, barW, barH, g_config.show_percent,
-             NULL, 0);
+             NULL, 0, kNoBarBase);
     x += sectionW + gap;
   }
   if (g_config.show_memory) {
     drawHBar(@"M", memPct, memColor(), x, barY, barW, barH,
-             g_config.show_percent, NULL, 0);
+             g_config.show_percent, NULL, 0, kNoBarBase);
     x += sectionW + gap;
   }
 
@@ -2109,7 +2149,11 @@ void cleanupMenuBar(void) {
                                ? metrics.core_effective_percent
                                : metrics.core_percent,
                            metrics.core_count, metrics.cpu_temp,
-                           metrics.fan_rpm, metrics.fan_count);
+                           metrics.fan_rpm, metrics.fan_count,
+                           g_config.show_effective ? metrics.cpu_percent : -1,
+                           g_config.show_effective ? metrics.gpu_percent : -1,
+                           g_config.show_effective ? metrics.core_percent
+                                                   : NULL);
 
     // Clear title as it is now drawn in image
     self.statusItem.button.title = @"";
