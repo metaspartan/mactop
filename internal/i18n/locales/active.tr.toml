@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " PID %d SONLANDIRMAYI ONAYLA "
 
 Menu_Tooltip = "mactop — Apple Silicon İzleyici"
 Menu_SettingsTitle = "mactop Menü Çubuğu Ayarları"
+Menu_SectionItems = "Menü Çubuğu Öğeleri"
+Menu_SectionSize = "Boyut ve Aralık"
 Menu_ShowCPUBar = "CPU Çubuğunu Göster"
 Menu_ShowGPUBar = "GPU Çubuğunu Göster"
 Menu_ShowANEBar = "ANE Çubuğunu Göster"

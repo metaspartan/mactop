@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " PID %d समाप्ति की पुष्टि क�
 
 Menu_Tooltip = "mactop — Apple Silicon मॉनिटर"
 Menu_SettingsTitle = "mactop मेनू बार सेटिंग्स"
+Menu_SectionItems = "मेनू बार आइटम"
+Menu_SectionSize = "आकार और दूरी"
 Menu_ShowCPUBar = "CPU बार दिखाएँ"
 Menu_ShowGPUBar = "GPU बार दिखाएँ"
 Menu_ShowANEBar = "ANE बार दिखाएँ"

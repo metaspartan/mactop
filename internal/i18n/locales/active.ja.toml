@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " PID %d の終了確認 "
 
 Menu_Tooltip = "mactop — Apple Silicon モニター"
 Menu_SettingsTitle = "mactop メニューバー設定"
+Menu_SectionItems = "メニューバー項目"
+Menu_SectionSize = "サイズと間隔"
 Menu_ShowCPUBar = "CPU バーを表示"
 Menu_ShowGPUBar = "GPU バーを表示"
 Menu_ShowANEBar = "ANE バーを表示"

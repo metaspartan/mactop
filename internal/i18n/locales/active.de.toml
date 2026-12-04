@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " PID %d BEENDEN BESTÄTIGEN "
 
 Menu_Tooltip = "mactop — Apple Silicon Monitor"
 Menu_SettingsTitle = "mactop Menüleisten-Einstellungen"
+Menu_SectionItems = "Menüleistenelemente"
+Menu_SectionSize = "Größe und Abstand"
 Menu_ShowCPUBar = "CPU-Leiste anzeigen"
 Menu_ShowGPUBar = "GPU-Leiste anzeigen"
 Menu_ShowANEBar = "ANE-Leiste anzeigen"

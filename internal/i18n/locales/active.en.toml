@@ -370,6 +370,8 @@ TUI_KillPIDTitle = " CONFIRM KILL PID %d "
 
 Menu_Tooltip = "mactop — Apple Silicon Monitor"
 Menu_SettingsTitle = "mactop Menubar Settings"
+Menu_SectionItems = "Menu Bar Items"
+Menu_SectionSize = "Size and Spacing"
 Menu_ShowCPUBar = "Show CPU Bar"
 Menu_ShowGPUBar = "Show GPU Bar"
 Menu_ShowANEBar = "Show ANE Bar"

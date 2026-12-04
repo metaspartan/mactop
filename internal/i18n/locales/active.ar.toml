@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " تأكيد إنهاء PID %d "
 
 Menu_Tooltip = "mactop — مراقب Apple Silicon"
 Menu_SettingsTitle = "إعدادات شريط قوائم mactop"
+Menu_SectionItems = "عناصر شريط القوائم"
+Menu_SectionSize = "الحجم والتباعد"
 Menu_ShowCPUBar = "إظهار شريط CPU"
 Menu_ShowGPUBar = "إظهار شريط GPU"
 Menu_ShowANEBar = "إظهار شريط ANE"

@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " ยืนยันการสิ้นสุด PID %d "
 
 Menu_Tooltip = "mactop — ตรวจสอบ Apple Silicon"
 Menu_SettingsTitle = "การตั้งค่าแถบเมนู mactop"
+Menu_SectionItems = "รายการแถบเมนู"
+Menu_SectionSize = "ขนาดและระยะห่าง"
 Menu_ShowCPUBar = "แสดงแถบ CPU"
 Menu_ShowGPUBar = "แสดงแถบ GPU"
 Menu_ShowANEBar = "แสดงแถบ ANE"

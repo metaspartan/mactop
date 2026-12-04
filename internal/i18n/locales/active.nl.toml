@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " BEVESTIG BEËINDIGING PID %d "
 
 Menu_Tooltip = "mactop — Apple Silicon Monitor"
 Menu_SettingsTitle = "mactop Menubalk Instellingen"
+Menu_SectionItems = "Menubalkitems"
+Menu_SectionSize = "Grootte en afstand"
 Menu_ShowCPUBar = "CPU-balk tonen"
 Menu_ShowGPUBar = "GPU-balk tonen"
 Menu_ShowANEBar = "ANE-balk tonen"

@@ -505,6 +505,14 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 - (void)statusBarClicked:(id)sender;
 @end
 
+@interface MactopFlippedView : NSView
+@end
+@implementation MactopFlippedView
+- (BOOL)isFlipped {
+  return YES;
+}
+@end
+
 // ---- Settings Window Controller ----
 
 @interface SettingsWindowController : NSWindowController <NSWindowDelegate>
@@ -533,22 +541,29 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSColorWell *aneColorWell;
 @property(strong) NSColorWell *memColorWell;
 @property(strong) NSColorWell *labelColorWell;
+@property(strong) NSMutableArray<NSTextField *> *colorLabels;
 @end
 
 @implementation SettingsWindowController
 
+// Two columns (what to show | size and spacing) over a full-width color
+// row. Controls are placed top-down in a flipped view and the window is then
+// sized to what was laid out, so adding a control does not mean re-deriving
+// the window height.
 - (instancetype)init {
-  CGFloat w = 320;
-  CGFloat h = 716;
-  NSRect frame = NSMakeRect(0, 0, w, h);
+  NSRect frame = NSMakeRect(0, 0, 584, 400);
   NSWindow *window = [[NSWindow alloc]
       initWithContentRect:frame
                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                          NSWindowStyleMaskMiniaturizable
+                          NSWindowStyleMaskMiniaturizable |
+                          NSWindowStyleMaskFullSizeContentView
                   backing:NSBackingStoreBuffered
                     defer:NO];
   window.title = localize(@"Menu_SettingsTitle");
-  [window center];
+  // The window itself is clear and only the effect view paints, so the
+  // content has to reach under the title bar or the title floats on whatever
+  // is behind the window.
+  window.titlebarAppearsTransparent = YES;
 
   // "Liquid Glass" effect
   NSVisualEffectView *effectView =
@@ -562,250 +577,266 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 
   self = [super initWithWindow:window];
   if (self) {
-    [self buildUI:effectView];
+    MactopFlippedView *content = [[MactopFlippedView alloc] initWithFrame:frame];
+    [effectView addSubview:content];
+    NSSize size = [self buildUI:content];
+    CGFloat titleBarH =
+        window.frame.size.height - window.contentLayoutRect.size.height;
+    [window setContentSize:NSMakeSize(size.width, size.height + titleBarH)];
+    content.frame = NSMakeRect(0, 0, size.width, size.height);
+    [window center];
   }
   return self;
 }
 
-- (void)buildUI:(NSView *)view {
-  // Anchor content to top of contentView with consistent padding so the layout
-  // adapts when the window height changes.
-  CGFloat x = 20, lw = 200, lh = 20;
-  CGFloat y = view.frame.size.height - 30 - lh;
+static NSString *settingsHeaderTitle(NSString *key) {
+  NSString *title = localize(key);
+  for (NSString *colon in @[ @":", @"：" ]) {
+    if ([title hasSuffix:colon])
+      title = [title substringToIndex:title.length - colon.length];
+  }
+  return [title stringByTrimmingCharactersInSet:[NSCharacterSet
+                                                    whitespaceCharacterSet]];
+}
 
-  // Toggles
-  _cpuCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowCPUBar")
-                                   target:self
-                                   action:@selector(toggleChanged:)];
-  _cpuCheck.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:_cpuCheck];
-  y -= 24;
+- (void)addHeader:(NSString *)key
+               to:(NSView *)view
+              atX:(CGFloat)x
+                y:(CGFloat)y
+            width:(CGFloat)width {
+  NSTextField *header = [NSTextField labelWithString:settingsHeaderTitle(key)];
+  header.font = [NSFont boldSystemFontOfSize:13];
+  header.textColor = [NSColor secondaryLabelColor];
+  header.frame = NSMakeRect(x, y, width, 18);
+  [view addSubview:header];
+}
 
-  _gpuCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowGPUBar")
-                                   target:self
-                                   action:@selector(toggleChanged:)];
-  _gpuCheck.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:_gpuCheck];
-  y -= 24;
+- (NSButton *)addCheckbox:(NSString *)key
+                       to:(NSView *)view
+                      atX:(CGFloat)x
+                        y:(CGFloat)y
+                    width:(CGFloat)width {
+  NSButton *check = [NSButton checkboxWithTitle:localize(key)
+                                         target:self
+                                         action:@selector(toggleChanged:)];
+  check.frame = NSMakeRect(x, y, width, 20);
+  check.lineBreakMode = NSLineBreakByTruncatingTail;
+  [view addSubview:check];
+  return check;
+}
 
-  _aneCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowANEBar")
-                                   target:self
-                                   action:@selector(toggleChanged:)];
-  _aneCheck.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:_aneCheck];
-  y -= 24;
+// A slider row is its label on one line and the slider with its value on the
+// next: translated labels vary too much in length to share a line with it.
+- (NSSlider *)addSlider:(NSString *)key
+                     to:(NSView *)view
+                    atX:(CGFloat)x
+                      y:(CGFloat)y
+                  width:(CGFloat)width
+                    min:(double)min
+                    max:(double)max
+             valueLabel:(NSTextField *__strong *)valueLabel {
+  NSTextField *label = [NSTextField labelWithString:localize(key)];
+  label.frame = NSMakeRect(x, y, width, 18);
+  label.lineBreakMode = NSLineBreakByTruncatingTail;
+  [view addSubview:label];
 
-  _memCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowMemoryBar")
-                                   target:self
-                                   action:@selector(toggleChanged:)];
-  _memCheck.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:_memCheck];
-  y -= 24;
+  CGFloat valueW = 34;
+  NSSlider *slider = [[NSSlider alloc]
+      initWithFrame:NSMakeRect(x, y + 20, width - valueW - 8, 20)];
+  slider.minValue = min;
+  slider.maxValue = max;
+  slider.target = self;
+  slider.action = @selector(sliderChanged:);
+  [view addSubview:slider];
 
-  _powerCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowWattageInMenuBar")
-                                     target:self
-                                     action:@selector(toggleChanged:)];
-  _powerCheck.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:_powerCheck];
-  y -= 24;
+  NSTextField *value = [NSTextField labelWithString:@""];
+  value.font = [NSFont monospacedDigitSystemFontOfSize:13
+                                                weight:NSFontWeightRegular];
+  value.alignment = NSTextAlignmentRight;
+  value.frame = NSMakeRect(x + width - valueW, y + 21, valueW, 18);
+  [view addSubview:value];
+  *valueLabel = value;
+  return slider;
+}
 
-  _percentCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowPercentages")
-                                       target:self
-                                       action:@selector(toggleChanged:)];
-  _percentCheck.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:_percentCheck];
-  y -= 24;
+- (NSColorWell *)addColorWell:(NSString *)key
+                           to:(NSView *)view
+                          atX:(CGFloat *)x
+                            y:(CGFloat)y {
+  NSString *title =
+      [NSString stringWithFormat:@"%@:", settingsHeaderTitle(key)];
+  NSTextField *label = [NSTextField labelWithString:title];
+  [label sizeToFit];
+  label.frame = NSMakeRect(*x, y + 4, label.frame.size.width, 18);
+  [view addSubview:label];
+  if (!_colorLabels)
+    _colorLabels = [NSMutableArray array];
+  [_colorLabels addObject:label];
+  *x += label.frame.size.width + 6;
 
-  _effectiveCheck =
-      [NSButton checkboxWithTitle:localize(@"Menu_ShowEffectiveUsage")
-                           target:self
-                           action:@selector(toggleChanged:)];
-  _effectiveCheck.frame = NSMakeRect(x, y, 280, lh);
+  NSColorWell *well =
+      [[NSColorWell alloc] initWithFrame:NSMakeRect(*x, y, 44, 24)];
+  well.target = self;
+  well.action = @selector(colorChanged:);
+  [view addSubview:well];
+  *x += 44 + 18;
+  return well;
+}
+
+- (NSSize)buildUI:(NSView *)view {
+  const CGFloat margin = 20, columnGap = 28, rowStep = 24;
+  const CGFloat leftW = 268, rightW = 248, indent = 20;
+  const CGFloat leftX = margin, rightX = margin + leftW + columnGap;
+  const CGFloat totalW = rightX + rightW + margin;
+
+  // --- Left column: what the status item shows ---
+  CGFloat y = margin;
+  [self addHeader:@"Menu_SectionItems" to:view atX:leftX y:y width:leftW];
+  y += 26;
+  _cpuCheck = [self addCheckbox:@"Menu_ShowCPUBar"
+                             to:view
+                            atX:leftX
+                              y:y
+                          width:leftW];
+  y += rowStep;
+  _coresCheck = [self addCheckbox:@"Menu_ShowCPUCores"
+                               to:view
+                              atX:leftX + indent
+                                y:y
+                            width:leftW - indent];
+  y += rowStep;
+  _gpuCheck = [self addCheckbox:@"Menu_ShowGPUBar"
+                             to:view
+                            atX:leftX
+                              y:y
+                          width:leftW];
+  y += rowStep;
+  _aneCheck = [self addCheckbox:@"Menu_ShowANEBar"
+                             to:view
+                            atX:leftX
+                              y:y
+                          width:leftW];
+  y += rowStep;
+  _memCheck = [self addCheckbox:@"Menu_ShowMemoryBar"
+                             to:view
+                            atX:leftX
+                              y:y
+                          width:leftW];
+  y += rowStep;
+  _tempFansCheck = [self addCheckbox:@"Menu_ShowTempFans"
+                                  to:view
+                                 atX:leftX
+                                   y:y
+                               width:leftW];
+  y += rowStep;
+  _powerCheck = [self addCheckbox:@"Menu_ShowWattageInMenuBar"
+                               to:view
+                              atX:leftX
+                                y:y
+                            width:leftW];
+  y += rowStep + 10;
+  _percentCheck = [self addCheckbox:@"Menu_ShowPercentages"
+                                 to:view
+                                atX:leftX
+                                  y:y
+                              width:leftW];
+  y += rowStep;
+  _effectiveCheck = [self addCheckbox:@"Menu_ShowEffectiveUsage"
+                                   to:view
+                                  atX:leftX
+                                    y:y
+                                width:leftW];
   _effectiveCheck.toolTip = localize(@"Menu_EffectiveUsageHint");
-  [view addSubview:_effectiveCheck];
-  y -= 24;
+  y += rowStep;
+  CGFloat leftBottom = y;
 
-  _coresCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowCPUCores")
-                                     target:self
-                                     action:@selector(toggleChanged:)];
-  _coresCheck.frame = NSMakeRect(x, y, 280, lh);
-  [view addSubview:_coresCheck];
-  y -= 24;
+  // --- Right column: size and spacing ---
+  const CGFloat sliderStep = 46;
+  y = margin;
+  [self addHeader:@"Menu_SectionSize" to:view atX:rightX y:y width:rightW];
+  y += 26;
+  NSTextField *value = nil;
+  _widthSlider = [self addSlider:@"Menu_StatusBarWidth"
+                              to:view
+                             atX:rightX
+                               y:y
+                           width:rightW
+                             min:16
+                             max:120
+                      valueLabel:&value];
+  _widthLabel = value;
+  y += sliderStep;
+  _heightSlider = [self addSlider:@"Menu_StatusBarHeight"
+                               to:view
+                              atX:rightX
+                                y:y
+                            width:rightW
+                              min:12
+                              max:36
+                       valueLabel:&value];
+  _heightLabel = value;
+  y += sliderStep;
+  _spacingSlider = [self addSlider:@"Menu_ItemSpacing"
+                                to:view
+                               atX:rightX
+                                 y:y
+                             width:rightW
+                               min:0
+                               max:24
+                        valueLabel:&value];
+  _spacingLabel = value;
+  y += sliderStep;
+  _fontSizeSlider = [self addSlider:@"Menu_BarFontSize"
+                                 to:view
+                                atX:rightX
+                                  y:y
+                              width:rightW
+                                min:8
+                                max:16
+                         valueLabel:&value];
+  _fontSizeLabel = value;
+  y += sliderStep;
+  _powerFontSlider = [self addSlider:@"Menu_WattageFontSize"
+                                  to:view
+                                 atX:rightX
+                                   y:y
+                               width:rightW
+                                 min:8
+                                 max:16
+                          valueLabel:&value];
+  _powerFontLabel = value;
+  y += sliderStep;
+  CGFloat rightBottom = y;
 
-  _tempFansCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowTempFans")
-                                        target:self
-                                        action:@selector(toggleChanged:)];
-  _tempFansCheck.frame = NSMakeRect(x, y, 280, lh);
-  [view addSubview:_tempFansCheck];
-  y -= 32;
-
-  // --- Adjustments ---
-
-  // Bar Width
-  NSTextField *wl = [NSTextField labelWithString:localize(@"Menu_StatusBarWidth")];
-  wl.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:wl];
-  y -= 22;
-
-  _widthSlider = [[NSSlider alloc] initWithFrame:NSMakeRect(x, y, 180, lh)];
-  _widthSlider.minValue = 16;
-  _widthSlider.maxValue = 120;
-  _widthSlider.target = self;
-  _widthSlider.action = @selector(sliderChanged:);
-  [view addSubview:_widthSlider];
-
-  _widthLabel = [NSTextField labelWithString:@"28"];
-  _widthLabel.frame = NSMakeRect(x + 190, y, 50, lh);
-  [view addSubview:_widthLabel];
-  y -= 32;
-
-  // Bar Height
-  NSTextField *hl = [NSTextField labelWithString:localize(@"Menu_StatusBarHeight")];
-  hl.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:hl];
-  y -= 22;
-
-  _heightSlider = [[NSSlider alloc] initWithFrame:NSMakeRect(x, y, 180, lh)];
-  _heightSlider.minValue = 12;
-  _heightSlider.maxValue = 36;
-  _heightSlider.target = self;
-  _heightSlider.action = @selector(sliderChanged:);
-  [view addSubview:_heightSlider];
-
-  _heightLabel = [NSTextField labelWithString:@"18"];
-  _heightLabel.frame = NSMakeRect(x + 190, y, 50, lh);
-  [view addSubview:_heightLabel];
-  y -= 32;
-
-  // Spacing between the bars and the wattage text
-  NSTextField *spl = [NSTextField labelWithString:localize(@"Menu_ItemSpacing")];
-  spl.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:spl];
-  y -= 22;
-
-  _spacingSlider = [[NSSlider alloc] initWithFrame:NSMakeRect(x, y, 180, lh)];
-  _spacingSlider.minValue = 0;
-  _spacingSlider.maxValue = 24;
-  _spacingSlider.target = self;
-  _spacingSlider.action = @selector(sliderChanged:);
-  [view addSubview:_spacingSlider];
-
-  _spacingLabel = [NSTextField labelWithString:@"6"];
-  _spacingLabel.frame = NSMakeRect(x + 190, y, 50, lh);
-  [view addSubview:_spacingLabel];
-  y -= 32;
-
-  // Font Size (Bars)
-  NSTextField *fsl = [NSTextField labelWithString:localize(@"Menu_BarFontSize")];
-  fsl.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:fsl];
-  y -= 22;
-
-  _fontSizeSlider = [[NSSlider alloc] initWithFrame:NSMakeRect(x, y, 180, lh)];
-  _fontSizeSlider.minValue = 8;
-  _fontSizeSlider.maxValue = 16;
-  _fontSizeSlider.target = self;
-  _fontSizeSlider.action = @selector(sliderChanged:);
-  [view addSubview:_fontSizeSlider];
-
-  _fontSizeLabel = [NSTextField labelWithString:@"10"];
-  _fontSizeLabel.frame = NSMakeRect(x + 190, y, 50, lh);
-  [view addSubview:_fontSizeLabel];
-  y -= 32;
-
-  // Font Size (Wattage)
-  NSTextField *pfsl = [NSTextField labelWithString:localize(@"Menu_WattageFontSize")];
-  pfsl.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:pfsl];
-  y -= 22;
-
-  _powerFontSlider = [[NSSlider alloc] initWithFrame:NSMakeRect(x, y, 180, lh)];
-  _powerFontSlider.minValue = 8;
-  _powerFontSlider.maxValue = 16;
-  _powerFontSlider.target = self;
-  _powerFontSlider.action = @selector(sliderChanged:);
-  [view addSubview:_powerFontSlider];
-
-  _powerFontLabel = [NSTextField labelWithString:@"11"];
-  _powerFontLabel.frame = NSMakeRect(x + 190, y, 50, lh);
-  [view addSubview:_powerFontLabel];
-  y -= 32;
-
-  // --- Colors ---
-
-  NSTextField *cl = [NSTextField labelWithString:localize(@"Menu_Colors")];
-  cl.frame = NSMakeRect(x, y, lw, lh);
-  [view addSubview:cl];
-  y -= 26;
-
-  _systemColorsCheck =
-      [NSButton checkboxWithTitle:localize(@"Menu_UseSystemColors")
-                           target:self
-                           action:@selector(toggleChanged:)];
-  _systemColorsCheck.frame = NSMakeRect(x, y, 280, lh);
-  [view addSubview:_systemColorsCheck];
-  y -= 34;
-
-  // Explicit Layout (No Blocks) to fix overlap
-  // Row 1: CPU, GPU
-  NSTextField *l1 =
-      [NSTextField labelWithString:[NSString stringWithFormat:@"%@:", localize(@"Menu_CPU")]];
-  l1.frame = NSMakeRect(x, y + 2, 40, 16);
-  [view addSubview:l1];
-
-  _cpuColorWell =
-      [[NSColorWell alloc] initWithFrame:NSMakeRect(x + 45, y, 50, 24)];
-  _cpuColorWell.target = self;
-  _cpuColorWell.action = @selector(colorChanged:);
-  [view addSubview:_cpuColorWell];
-
-  NSTextField *l2 =
-      [NSTextField labelWithString:[NSString stringWithFormat:@"%@:", localize(@"Menu_GPU")]];
-  l2.frame = NSMakeRect(x + 120, y + 2, 40, 16);
-  [view addSubview:l2];
-
-  _gpuColorWell =
-      [[NSColorWell alloc] initWithFrame:NSMakeRect(x + 165, y, 50, 24)];
-  _gpuColorWell.target = self;
-  _gpuColorWell.action = @selector(colorChanged:);
-  [view addSubview:_gpuColorWell];
-  y -= 34;
-
-  // Row 2: ANE, Mem
-  NSTextField *l3 =
-      [NSTextField labelWithString:[NSString stringWithFormat:@"%@:", localize(@"Overlay_ANE")]];
-  l3.frame = NSMakeRect(x, y + 2, 40, 16);
-  [view addSubview:l3];
-
-  _aneColorWell =
-      [[NSColorWell alloc] initWithFrame:NSMakeRect(x + 45, y, 50, 24)];
-  _aneColorWell.target = self;
-  _aneColorWell.action = @selector(colorChanged:);
-  [view addSubview:_aneColorWell];
-
-  NSTextField *l4 =
-      [NSTextField labelWithString:[NSString stringWithFormat:@"%@:", localize(@"Menu_RAM")]];
-  l4.frame = NSMakeRect(x + 120, y + 2, 40, 16);
-  [view addSubview:l4];
-
-  _memColorWell =
-      [[NSColorWell alloc] initWithFrame:NSMakeRect(x + 165, y, 50, 24)];
-  _memColorWell.target = self;
-  _memColorWell.action = @selector(colorChanged:);
-  [view addSubview:_memColorWell];
-  y -= 34;
-
-  // Row 3: Label (text color for letters, percents, wattage)
-  NSTextField *l5 =
-      [NSTextField labelWithString:[NSString stringWithFormat:@"%@:", localize(@"Menu_LabelText")]];
-  l5.frame = NSMakeRect(x, y + 2, 80, 16);
-  [view addSubview:l5];
-
+  // --- Colors: full width ---
+  y = MAX(leftBottom, rightBottom) + 6;
+  NSBox *separator =
+      [[NSBox alloc] initWithFrame:NSMakeRect(margin, y, totalW - 2 * margin, 1)];
+  separator.boxType = NSBoxSeparator;
+  [view addSubview:separator];
+  y += 14;
+  [self addHeader:@"Menu_Colors"
+               to:view
+              atX:leftX
+                y:y
+            width:totalW - 2 * margin];
+  y += 26;
+  _systemColorsCheck = [self addCheckbox:@"Menu_UseSystemColors"
+                                      to:view
+                                     atX:leftX
+                                       y:y
+                                   width:totalW - 2 * margin];
+  y += rowStep + 6;
+  CGFloat wellX = leftX;
+  _cpuColorWell = [self addColorWell:@"Menu_CPU" to:view atX:&wellX y:y];
+  _gpuColorWell = [self addColorWell:@"Menu_GPU" to:view atX:&wellX y:y];
+  _aneColorWell = [self addColorWell:@"Overlay_ANE" to:view atX:&wellX y:y];
+  _memColorWell = [self addColorWell:@"Menu_RAM" to:view atX:&wellX y:y];
   _labelColorWell =
-      [[NSColorWell alloc] initWithFrame:NSMakeRect(x + 85, y, 50, 24)];
-  _labelColorWell.target = self;
-  _labelColorWell.action = @selector(colorChanged:);
-  [view addSubview:_labelColorWell];
+      [self addColorWell:@"Menu_LabelText" to:view atX:&wellX y:y];
+  y += 24 + margin;
+
+  return NSMakeSize(MAX(totalW, wellX - 18 + margin), y);
 }
 
 - (void)showWindow:(id)sender {
@@ -835,6 +866,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
       g_config.show_temp_fans ? NSControlStateValueOn : NSControlStateValueOff;
   _systemColorsCheck.state =
       useSystemColors() ? NSControlStateValueOn : NSControlStateValueOff;
+  _coresCheck.enabled = g_config.show_cpu != 0;
   [self syncColorWellsEnabled];
 
   _widthSlider.integerValue = g_config.status_bar_width;
@@ -866,11 +898,21 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 
 - (void)syncColorWellsEnabled {
   BOOL custom = !useSystemColors();
-  _cpuColorWell.enabled = custom;
-  _gpuColorWell.enabled = custom;
-  _aneColorWell.enabled = custom;
-  _memColorWell.enabled = custom;
-  _labelColorWell.enabled = custom;
+  // A disabled NSColorWell still shows its color at full strength, so dim it
+  // as well to make it read as unavailable.
+  for (NSColorWell *well in @[
+         _cpuColorWell, _gpuColorWell, _aneColorWell, _memColorWell,
+         _labelColorWell
+       ]) {
+    well.enabled = custom;
+    well.alphaValue = custom ? 1.0 : 0.3;
+    if (!custom && well.active)
+      [well deactivate];
+  }
+  for (NSTextField *label in _colorLabels) {
+    label.textColor = custom ? [NSColor labelColor]
+                             : [NSColor disabledControlTextColor];
+  }
 }
 
 - (void)toggleChanged:(id)sender {
@@ -884,6 +926,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   g_config.show_cpu_cores = _coresCheck.state == NSControlStateValueOn;
   g_config.show_temp_fans = _tempFansCheck.state == NSControlStateValueOn;
   g_config.system_colors = _systemColorsCheck.state == NSControlStateValueOn;
+  _coresCheck.enabled = g_config.show_cpu != 0;
   [self syncColorWellsEnabled];
   refreshAllMenuColors();
   persistConfig();

@@ -355,6 +355,8 @@ TUI_KillPIDTitle = " 确认结束 PID %d "
 
 Menu_Tooltip = "mactop — Apple Silicon 监视器"
 Menu_SettingsTitle = "mactop 菜单栏设置"
+Menu_SectionItems = "菜单栏项目"
+Menu_SectionSize = "大小与间距"
 Menu_ShowCPUBar = "显示 CPU 条"
 Menu_ShowGPUBar = "显示 GPU 条"
 Menu_ShowANEBar = "显示 ANE 条"

@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " PID %d 종료 확인 "
 
 Menu_Tooltip = "mactop — Apple Silicon 모니터"
 Menu_SettingsTitle = "mactop 메뉴 막대 설정"
+Menu_SectionItems = "메뉴 막대 항목"
+Menu_SectionSize = "크기 및 간격"
 Menu_ShowCPUBar = "CPU 바 표시"
 Menu_ShowGPUBar = "GPU 바 표시"
 Menu_ShowANEBar = "ANE 바 표시"

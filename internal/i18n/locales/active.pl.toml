@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " POTWIERDŹ ZAKOŃCZENIE PID %d "
 
 Menu_Tooltip = "mactop — Monitor Apple Silicon"
 Menu_SettingsTitle = "Ustawienia paska menu mactop"
+Menu_SectionItems = "Elementy paska menu"
+Menu_SectionSize = "Rozmiar i odstępy"
 Menu_ShowCPUBar = "Pokaż pasek CPU"
 Menu_ShowGPUBar = "Pokaż pasek GPU"
 Menu_ShowANEBar = "Pokaż pasek ANE"

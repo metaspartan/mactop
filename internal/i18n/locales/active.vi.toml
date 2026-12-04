@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " XÁC NHẬN KẾT THÚC PID %d "
 
 Menu_Tooltip = "mactop — Giám sát Apple Silicon"
 Menu_SettingsTitle = "Cài đặt thanh menu mactop"
+Menu_SectionItems = "Mục thanh menu"
+Menu_SectionSize = "Kích thước và khoảng cách"
 Menu_ShowCPUBar = "Hiện thanh CPU"
 Menu_ShowGPUBar = "Hiện thanh GPU"
 Menu_ShowANEBar = "Hiện thanh ANE"

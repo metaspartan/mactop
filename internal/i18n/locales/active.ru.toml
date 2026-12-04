@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " ПОДТВЕРДИТЬ ЗАВЕРШЕНИЕ PID %d "
 
 Menu_Tooltip = "mactop — Монитор Apple Silicon"
 Menu_SettingsTitle = "Настройки строки меню mactop"
+Menu_SectionItems = "Элементы строки меню"
+Menu_SectionSize = "Размер и интервалы"
 Menu_ShowCPUBar = "Показать панель CPU"
 Menu_ShowGPUBar = "Показать панель GPU"
 Menu_ShowANEBar = "Показать панель ANE"

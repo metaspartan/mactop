@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " אישור סיום PID %d "
 
 Menu_Tooltip = "mactop — צג Apple Silicon"
 Menu_SettingsTitle = "הגדרות שורת תפריטים mactop"
+Menu_SectionItems = "פריטי שורת התפריטים"
+Menu_SectionSize = "גודל וריווח"
 Menu_ShowCPUBar = "הצג סרגל CPU"
 Menu_ShowGPUBar = "הצג סרגל GPU"
 Menu_ShowANEBar = "הצג סרגל ANE"

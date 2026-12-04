@@ -354,6 +354,8 @@ TUI_KillPIDTitle = " KONFIRMASI HENTIKAN PID %d "
 
 Menu_Tooltip = "mactop — Pemantau Apple Silicon"
 Menu_SettingsTitle = "Pengaturan Bilah Menu mactop"
+Menu_SectionItems = "Item bilah menu"
+Menu_SectionSize = "Ukuran dan jarak"
 Menu_ShowCPUBar = "Tampilkan bilah CPU"
 Menu_ShowGPUBar = "Tampilkan bilah GPU"
 Menu_ShowANEBar = "Tampilkan bilah ANE"
