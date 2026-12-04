@@ -54,7 +54,6 @@ typedef struct {
 } menubar_metrics_t;
 
 typedef struct {
-    int status_bar_height;
     int sparkline_width;
     int sparkline_height;
     int show_cpu;
@@ -152,7 +151,6 @@ func copyColorToCBuf(dst *[8]C.char, hex string) {
 func applyMenuBarConfig() {
 	mbCfg := loadMenuBarConfig()
 	var ccfg C.menubar_config_t
-	ccfg.status_bar_height = C.int(mbCfg.StatusBarHeight)
 	ccfg.sparkline_width = C.int(mbCfg.SparklineWidth)
 	ccfg.sparkline_height = C.int(mbCfg.SparklineHeight)
 	ccfg.show_cpu = boolToInt(mbCfg.ShowCPU, 1)
@@ -188,7 +186,7 @@ func cBoolToPtr(v C.int) *bool {
 // GoSaveMenuBarConfig is called from ObjC when settings change
 //
 //export GoSaveMenuBarConfig
-func GoSaveMenuBarConfig(statusBarHeight, sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent, showEffective, showCPUCores, showTempFans,
+func GoSaveMenuBarConfig(sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent, showEffective, showCPUCores, showTempFans,
 	fontSize, powerFontSize, itemSpacing, systemColors C.int,
 	cpuHex, gpuHex, aneHex, memHex, labelHex *C.char) {
 	if currentConfig.MenuBar == nil {
@@ -196,9 +194,6 @@ func GoSaveMenuBarConfig(statusBarHeight, sparklineWidth, sparklineHeight, showC
 	}
 	m := currentConfig.MenuBar
 
-	if statusBarHeight > 0 {
-		m.StatusBarHeight = int(statusBarHeight)
-	}
 	if sparklineWidth > 0 {
 		m.SparklineWidth = int(sparklineWidth)
 	}

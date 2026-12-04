@@ -60,7 +60,6 @@ typedef struct {
 
 // Config passed from Go
 typedef struct {
-  int status_bar_height;
   int sparkline_width;
   int sparkline_height;
   int show_cpu;
@@ -84,7 +83,7 @@ typedef struct {
 } menubar_config_t;
 
 // Go callback for persisting settings
-extern void GoSaveMenuBarConfig(int statusBarHeight,
+extern void GoSaveMenuBarConfig(
                                 int sparklineWidth, int sparklineHeight,
                                 int showCPU, int showGPU, int showANE,
                                 int showMem, int showPower, int showPercent,
@@ -98,7 +97,6 @@ extern void GoSaveMenuBarConfig(int statusBarHeight,
 
 // Global state
 static menubar_config_t g_config = {
-    .status_bar_height = 18,
     .sparkline_width = 420,
     .sparkline_height = 80,
     .show_cpu = 1,
@@ -159,6 +157,14 @@ static void closePanel(void);
 // column of fixed width per core, so its width follows the core count and
 // every core stays readable whatever the chip.
 static const CGFloat kStatusBarWidth = 16;
+
+// The status item is always as tall as the menu bar allows. A taller image
+// is scaled down by the button anyway, which also shrinks its text, so a
+// height setting above this only made everything smaller.
+static CGFloat statusItemHeight(void) {
+  CGFloat thickness = [NSStatusBar systemStatusBar].thickness;
+  return thickness > 0 ? thickness : 22;
+}
 static const CGFloat kCoreColumnW = 2;
 static const CGFloat kCoreColumnGap = 1;
 static const CGFloat kCoreClusterGap = 3;
@@ -560,8 +566,6 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSButton *coresCheck;
 @property(strong) NSButton *tempFansCheck;
 @property(strong) NSButton *systemColorsCheck;
-@property(strong) NSSlider *heightSlider;
-@property(strong) NSTextField *heightLabel;
 @property(strong) NSSlider *spacingSlider;
 @property(strong) NSTextField *spacingLabel;
 @property(strong) NSSlider *fontSizeSlider;
@@ -788,16 +792,6 @@ static NSString *settingsHeaderTitle(NSString *key) {
   [self addHeader:@"Menu_SectionSize" to:view atX:rightX y:y width:rightW];
   y += 26;
   NSTextField *value = nil;
-  _heightSlider = [self addSlider:@"Menu_StatusBarHeight"
-                               to:view
-                              atX:rightX
-                                y:y
-                            width:rightW
-                              min:12
-                              max:36
-                       valueLabel:&value];
-  _heightLabel = value;
-  y += sliderStep;
   _spacingSlider = [self addSlider:@"Menu_ItemSpacing"
                                 to:view
                                atX:rightX
@@ -891,10 +885,6 @@ static NSString *settingsHeaderTitle(NSString *key) {
   _coresCheck.enabled = g_config.show_cpu != 0;
   [self syncColorWellsEnabled];
 
-  _heightSlider.integerValue = g_config.status_bar_height;
-  _heightLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.status_bar_height];
-
   _spacingSlider.integerValue = g_config.item_spacing;
   _spacingLabel.stringValue =
       [NSString stringWithFormat:@"%d", g_config.item_spacing];
@@ -951,10 +941,6 @@ static NSString *settingsHeaderTitle(NSString *key) {
 }
 
 - (void)sliderChanged:(id)sender {
-  g_config.status_bar_height = _heightSlider.intValue;
-  _heightLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.status_bar_height];
-
   g_config.item_spacing = _spacingSlider.intValue;
   _spacingLabel.stringValue =
       [NSString stringWithFormat:@"%d", g_config.item_spacing];
@@ -1237,9 +1223,7 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
       (CGFloat)(g_config.power_font_size > 0 ? g_config.power_font_size : 11);
 
   // Calculate dimensions
-  CGFloat h =
-      (CGFloat)(g_config.status_bar_height > 0 ? g_config.status_bar_height
-                                               : 18);
+  CGFloat h = statusItemHeight();
   // Ensure bounds accommodate largest font
   if (h < fontSize + 4)
     h = fontSize + 4;
@@ -1517,7 +1501,6 @@ static void persistConfig(void) {
   dispatch_async(
       dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
         GoSaveMenuBarConfig(
-            g_config.status_bar_height,
             g_config.sparkline_width, g_config.sparkline_height,
             g_config.show_cpu, g_config.show_gpu, g_config.show_ane,
             g_config.show_memory, g_config.show_power, g_config.show_percent,

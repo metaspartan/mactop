@@ -44,28 +44,27 @@ type CustomThemeConfig struct {
 
 // MenuBarConfig controls the appearance of the --menubar status item
 type MenuBarConfig struct {
-	StatusBarHeight int    `json:"status_bar_height,omitempty"` // Height/thickness of status bar (px, default: 18)
-	SparklineWidth  int    `json:"sparkline_width,omitempty"`   // Width of sparkline graphs in dropdown (px, default: 300)
-	SparklineHeight int    `json:"sparkline_height,omitempty"`  // Height of sparkline graphs in dropdown (px, default: 40)
-	ShowCPU         *bool  `json:"show_cpu,omitempty"`          // Show CPU bar in status bar (default: true)
-	ShowGPU         *bool  `json:"show_gpu,omitempty"`          // Show GPU bar in status bar (default: true)
-	ShowANE         *bool  `json:"show_ane,omitempty"`          // Show ANE bar in status bar (default: true)
-	ShowMemory      *bool  `json:"show_memory,omitempty"`       // Show Memory bar in status bar (default: true)
-	ShowPower       *bool  `json:"show_power,omitempty"`        // Show power watts text (default: true)
-	ShowPercent     *bool  `json:"show_percent,omitempty"`      // Show percentage text next to bars (default: false)
-	ShowCPUCores    *bool  `json:"show_cpu_cores,omitempty"`    // Split the CPU bar into one bottom-up column per core, about twice as wide (default: false)
-	ShowTempFans    *bool  `json:"show_temp_fans,omitempty"`    // Show CPU temperature as a large number with the first two fan speeds stacked next to it (default: false)
-	ShowEffective   *bool  `json:"show_effective,omitempty"`    // CPU and GPU bars, percentages and history show frequency-adjusted (effective) usage instead of plain usage (default: false)
-	FontSize        int    `json:"font_size,omitempty"`         // Font size for status bars (px, default: 10)
-	PowerFontSize   int    `json:"power_font_size,omitempty"`   // Font size for power watts (px, default: 11)
-	ItemSpacing     *int   `json:"item_spacing,omitempty"`      // Gap between the bars and the wattage text in the status item (px, 0 is valid, default: 6)
-	CPUColor        string `json:"cpu_color,omitempty"`         // Hex color for CPU bar (default: systemGreen)
-	GPUColor        string `json:"gpu_color,omitempty"`         // Hex color for GPU bar (default: systemCyan)
-	ANEColor        string `json:"ane_color,omitempty"`         // Hex color for ANE bar (default: systemPurple)
-	MemColor        string `json:"mem_color,omitempty"`         // Hex color for Memory bar (default: systemOrange)
-	LabelColor      string `json:"label_color,omitempty"`       // Hex color for letter labels, percent text, and wattage text (default: system labelColor)
-	SystemColors    *bool  `json:"system_colors,omitempty"`     // Draw the status item as a template image and the dropdown text and history graphs in system label colors, so macOS picks black/white for the backdrop; the hex colors above are ignored (default: true)
-	BarOrder        string `json:"bar_order,omitempty"`         // Comma-separated order of status bar items (default: cpu,gpu,ane,memory)
+	SparklineWidth  int    `json:"sparkline_width,omitempty"`  // Width of sparkline graphs in dropdown (px, default: 300)
+	SparklineHeight int    `json:"sparkline_height,omitempty"` // Height of sparkline graphs in dropdown (px, default: 40)
+	ShowCPU         *bool  `json:"show_cpu,omitempty"`         // Show CPU bar in status bar (default: true)
+	ShowGPU         *bool  `json:"show_gpu,omitempty"`         // Show GPU bar in status bar (default: true)
+	ShowANE         *bool  `json:"show_ane,omitempty"`         // Show ANE bar in status bar (default: true)
+	ShowMemory      *bool  `json:"show_memory,omitempty"`      // Show Memory bar in status bar (default: true)
+	ShowPower       *bool  `json:"show_power,omitempty"`       // Show power watts text (default: true)
+	ShowPercent     *bool  `json:"show_percent,omitempty"`     // Show percentage text next to bars (default: false)
+	ShowCPUCores    *bool  `json:"show_cpu_cores,omitempty"`   // Split the CPU bar into one bottom-up column per core, about twice as wide (default: false)
+	ShowTempFans    *bool  `json:"show_temp_fans,omitempty"`   // Show CPU temperature as a large number with the first two fan speeds stacked next to it (default: false)
+	ShowEffective   *bool  `json:"show_effective,omitempty"`   // CPU and GPU bars, percentages and history show frequency-adjusted (effective) usage instead of plain usage (default: false)
+	FontSize        int    `json:"font_size,omitempty"`        // Font size for status bars (px, default: 10)
+	PowerFontSize   int    `json:"power_font_size,omitempty"`  // Font size for power watts (px, default: 11)
+	ItemSpacing     *int   `json:"item_spacing,omitempty"`     // Gap between the bars and the wattage text in the status item (px, 0 is valid, default: 6)
+	CPUColor        string `json:"cpu_color,omitempty"`        // Hex color for CPU bar (default: systemGreen)
+	GPUColor        string `json:"gpu_color,omitempty"`        // Hex color for GPU bar (default: systemCyan)
+	ANEColor        string `json:"ane_color,omitempty"`        // Hex color for ANE bar (default: systemPurple)
+	MemColor        string `json:"mem_color,omitempty"`        // Hex color for Memory bar (default: systemOrange)
+	LabelColor      string `json:"label_color,omitempty"`      // Hex color for letter labels, percent text, and wattage text (default: system labelColor)
+	SystemColors    *bool  `json:"system_colors,omitempty"`    // Draw the status item as a template image and the dropdown text and history graphs in system label colors, so macOS picks black/white for the backdrop; the hex colors above are ignored (default: true)
+	BarOrder        string `json:"bar_order,omitempty"`        // Comma-separated order of status bar items (default: cpu,gpu,ane,memory)
 }
 
 // OverlayConfig controls the appearance and behavior of the --overlay HUD
@@ -113,7 +112,6 @@ const defaultMenuBarItemSpacing = 6
 // loadMenuBarConfig returns the menu bar config with defaults applied
 func loadMenuBarConfig() MenuBarConfig {
 	cfg := MenuBarConfig{
-		StatusBarHeight: 18,
 		SparklineWidth:  300,
 		SparklineHeight: 80,
 		FontSize:        10,
@@ -123,7 +121,6 @@ func loadMenuBarConfig() MenuBarConfig {
 		return cfg
 	}
 	m := currentConfig.MenuBar
-	cfg.StatusBarHeight = intOrDefault(m.StatusBarHeight, cfg.StatusBarHeight)
 	cfg.SparklineWidth = intOrDefault(m.SparklineWidth, cfg.SparklineWidth)
 	cfg.SparklineHeight = intOrDefault(m.SparklineHeight, cfg.SparklineHeight)
 	cfg.FontSize = intOrDefault(m.FontSize, cfg.FontSize)
