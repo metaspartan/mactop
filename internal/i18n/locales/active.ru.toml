@@ -214,6 +214,7 @@ mactop — инструмент мониторинга для Apple Silicon с �
 --pid: Мониторить конкретный PID (--pid 1234)
 --fan-control: Интерактивное управление вентиляторами (SMC)*
 --menubar: Режим строки меню macOS
+--no-tui: С --menubar или --overlay: запуск без терминального интерфейса (терминал не нужен)
 
 Файл темы: создайте theme.json в $XDG_CONFIG_HOME/mactop или ~/.mactop для настройки цветов.
 """
@@ -276,7 +277,8 @@ CLI_HelpText = """
       --unit-disk <ед>    Единица диска: auto, byte, kb, mb, gb (по умолчанию: auto)
       --unit-temp <ед>    Единица температуры: celsius, fahrenheit (по умолчанию: celsius)
       --pid <pid>         Мониторить конкретный процесс по PID
-      --menubar           Запустить как элемент строки меню macOS (без TUI)
+      --menubar           Запустить как элемент строки меню macOS
+      --no-tui            С --menubar или --overlay: запуск без терминального интерфейса (терминал не нужен)
       --overlay           Показать плавающее HUD-окно поверх всех приложений
       --overlay-sections  Видимые секции через запятую (напр. cpu,gpu,memory,power)
       --overlay-opacity   Прозрачность окна overlay, 0.15-1.0 (по умолчанию: 0.88)

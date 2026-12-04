@@ -214,6 +214,7 @@ Prometheus Metrics: %s
 --pid: ตรวจสอบ PID เฉพาะ (--pid 1234)
 --fan-control: ควบคุมพัดลมแบบโต้ตอบ (SMC)*
 --menubar: โหมดแถบเมนู macOS
+--no-tui: ใช้กับ --menubar หรือ --overlay: ทำงานโดยไม่มี UI ของเทอร์มินัล (ไม่ต้องใช้เทอร์มินัล)
 
 ไฟล์ธีม: สร้าง theme.json ใน $XDG_CONFIG_HOME/mactop หรือ ~/.mactop สำหรับสีที่กำหนดเอง
 """
@@ -276,7 +277,8 @@ CLI_HelpText = """
       --unit-disk <หน่วย>    หน่วยดิสก์: auto, byte, kb, mb, gb (ค่าเริ่มต้น: auto)
       --unit-temp <หน่วย>    หน่วยอุณหภูมิ: celsius, fahrenheit (ค่าเริ่มต้น: celsius)
       --pid <pid>         ตรวจสอบโปรเซสเฉพาะโดย PID
-      --menubar           เรียกใช้เป็นรายการแถบเมนู macOS (ไม่มี TUI)
+      --menubar           เรียกใช้เป็นรายการแถบเมนู macOS
+      --no-tui            ใช้กับ --menubar หรือ --overlay: ทำงานโดยไม่มี UI ของเทอร์มินัล (ไม่ต้องใช้เทอร์มินัล)
       --overlay           แสดงหน้าต่าง HUD ลอยเหนือทุกแอป
       --overlay-sections  ส่วนที่มองเห็นคั่นด้วยจุลภาค (เช่น cpu,gpu,memory,power)
       --overlay-opacity   ความทึบของหน้าต่าง overlay, 0.15-1.0 (ค่าเริ่มต้น: 0.88)
