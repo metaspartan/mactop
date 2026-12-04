@@ -126,6 +126,10 @@ static double cpuHistory[SPARKLINE_HISTORY_SIZE] = {0};
 static double gpuHistory[SPARKLINE_HISTORY_SIZE] = {0};
 static double memHistory[SPARKLINE_HISTORY_SIZE] = {0};
 static double aneHistory[SPARKLINE_HISTORY_SIZE] = {0};
+static double netInHistory[SPARKLINE_HISTORY_SIZE] = {0};
+static double netOutHistory[SPARKLINE_HISTORY_SIZE] = {0};
+static double diskReadHistory[SPARKLINE_HISTORY_SIZE] = {0};
+static double diskWriteHistory[SPARKLINE_HISTORY_SIZE] = {0};
 
 static void pushHistory(double *buf, double val) {
   memmove(buf, buf + 1, (SPARKLINE_HISTORY_SIZE - 1) * sizeof(double));
@@ -543,6 +547,8 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong, nonatomic) MactopRow *gpuSparkItem;
 @property(strong, nonatomic) MactopRow *aneSparkItem;
 @property(strong, nonatomic) MactopRow *memSparkItem;
+@property(strong, nonatomic) MactopRow *diskSparkItem;
+@property(strong, nonatomic) MactopRow *netSparkItem;
 @property(strong, nonatomic) MactopRow *fanHeaderItem;
 @property(strong, nonatomic) MactopRow *fan0Item;
 @property(strong, nonatomic) MactopRow *fan1Item;
@@ -1426,25 +1432,44 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
 }
 
 // Sparkline helper
-static NSImage *drawSparklineChart(double *history, int count,
-                                   NSColor *seriesColor, NSString *label,
-                                   double currentVal, NSString *valOverride) {
+// One history graph. `secondary` is an optional second series drawn as a
+// dashed line with no fill, paired with the dimmed `secondaryValue` text, so
+// that solid + bright and dashed + dim read as the two halves of a pair
+// (down/up, read/write) without a legend. With autoScale the graph is scaled
+// to the largest value in view and that maximum is printed in the corner;
+// otherwise the scale is 0-100.
+static NSImage *drawHistoryChart(const double *primary, const double *secondary,
+                                 int count, NSColor *seriesColor,
+                                 NSString *label, NSString *value,
+                                 NSString *secondaryValue, BOOL autoScale) {
   // Drawn by a handler at display time, not into a bitmap now, so that
   // labelColor resolves against the menu's appearance.
   CGFloat w = panelSparkWidth();
   CGFloat h = (CGFloat)g_config.sparkline_height;
-  NSData *snapshot = [NSData dataWithBytes:history
-                                    length:(NSUInteger)count * sizeof(double)];
+  NSUInteger bytes = (NSUInteger)count * sizeof(double);
+  NSData *snapshot = [NSData dataWithBytes:primary length:bytes];
+  NSData *snapshot2 =
+      secondary ? [NSData dataWithBytes:secondary length:bytes] : nil;
   BOOL systemColors = useSystemColors();
   NSImage *img = [NSImage imageWithSize:NSMakeSize(w, h)
                                 flipped:NO
                          drawingHandler:^BOOL(NSRect dstRect) {
   const double *history = (const double *)snapshot.bytes;
+  const double *history2 = (const double *)snapshot2.bytes;
   NSColor *color = systemColors ? [NSColor labelColor] : seriesColor;
   CGFloat padL = 4, padR = 4, padT = 22, padB = 4;
   CGFloat chartW = w - padL - padR;
   CGFloat chartH = h - padT - padB;
   double maxVal = 100.0;
+  if (autoScale) {
+    maxVal = 1024.0;
+    for (int i = 0; i < count; i++) {
+      if (history[i] > maxVal)
+        maxVal = history[i];
+      if (history2 && history2[i] > maxVal)
+        maxVal = history2[i];
+    }
+  }
   if (systemColors)
     [[[NSColor labelColor] colorWithAlphaComponent:0.12] set];
   else
@@ -1486,6 +1511,24 @@ static NSImage *drawSparklineChart(double *history, int count,
   }
   [color set];
   [linePath stroke];
+  if (history2) {
+    NSBezierPath *line2 = [NSBezierPath bezierPath];
+    [line2 setLineWidth:1.2];
+    CGFloat dash[2] = {3, 2};
+    [line2 setLineDash:dash count:2 phase:0];
+    for (int i = 0; i < count; i++) {
+      CGFloat bh = (history2[i] / maxVal) * chartH;
+      CGFloat bx = padL + (CGFloat)i * barW;
+      CGFloat by = padB + bh;
+      if (i == 0)
+        [line2 moveToPoint:NSMakePoint(bx, by)];
+      else
+        [line2 lineToPoint:NSMakePoint(bx, by)];
+      [line2 lineToPoint:NSMakePoint(bx + barW, by)];
+    }
+    [[color colorWithAlphaComponent:0.6] set];
+    [line2 stroke];
+  }
   NSFont *labelFont = [NSFont systemFontOfSize:14 weight:NSFontWeightBold];
   NSDictionary *labelAttrs = @{
     NSFontAttributeName : labelFont,
@@ -1493,22 +1536,56 @@ static NSImage *drawSparklineChart(double *history, int count,
   };
   [label drawAtPoint:NSMakePoint(padL + 2, h - padT + 2)
       withAttributes:labelAttrs];
-  NSString *valStr =
-      valOverride ?: [NSString stringWithFormat:@"%.1f%%", currentVal];
   NSFont *valFont = [NSFont monospacedDigitSystemFontOfSize:15
                                                      weight:NSFontWeightBold];
   NSDictionary *valAttrs = @{
     NSFontAttributeName : valFont,
     NSForegroundColorAttributeName : menuBarLabelColor()
   };
-  NSSize valSize = [valStr sizeWithAttributes:valAttrs];
-  [valStr drawAtPoint:NSMakePoint(w - padR - valSize.width - 2, h - padT + 2)
-       withAttributes:valAttrs];
+  CGFloat valRight = w - padR - 2;
+  if (secondaryValue.length > 0) {
+    NSDictionary *dimAttrs = @{
+      NSFontAttributeName : valFont,
+      NSForegroundColorAttributeName : labelDimColor()
+    };
+    NSSize s2 = [secondaryValue sizeWithAttributes:dimAttrs];
+    [secondaryValue drawAtPoint:NSMakePoint(valRight - s2.width, h - padT + 2)
+                 withAttributes:dimAttrs];
+    valRight -= s2.width + 10;
+  }
+  NSSize valSize = [value sizeWithAttributes:valAttrs];
+  [value drawAtPoint:NSMakePoint(valRight - valSize.width, h - padT + 2)
+      withAttributes:valAttrs];
+  if (autoScale) {
+    NSDictionary *scaleAttrs = @{
+      NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:10
+                                                             weight:NSFontWeightRegular],
+      NSForegroundColorAttributeName : labelDimColor()
+    };
+    NSString *scale = formatThroughput(maxVal);
+    NSSize ss = [scale sizeWithAttributes:scaleAttrs];
+    [scale drawAtPoint:NSMakePoint(padL + 2, padB + chartH - ss.height)
+        withAttributes:scaleAttrs];
+  }
   return YES;
   }];
   [img setTemplate:NO];
   return img;
 }
+
+static NSImage *drawSparklineChart(double *history, int count,
+                                   NSColor *seriesColor, NSString *label,
+                                   double currentVal, NSString *valOverride) {
+  NSString *value =
+      valOverride ?: [NSString stringWithFormat:@"%.1f%%", currentVal];
+  return drawHistoryChart(history, NULL, count, seriesColor, label, value, nil,
+                          NO);
+}
+
+// Network and disk rates have no fixed ceiling, so these graphs scale to the
+// window. Down/read is the solid series, up/write the dashed one.
+static NSImage *drawNetworkChart(void);
+static NSImage *drawDiskChart(void);
 
 static NSString *formatThroughput(double bps) {
   if (bps >= 1024 * 1024 * 1024)
@@ -1518,6 +1595,33 @@ static NSString *formatThroughput(double bps) {
   if (bps >= 1024)
     return [NSString stringWithFormat:@"%.1f KB/s", bps / 1024];
   return [NSString stringWithFormat:@"%.0f B/s", bps];
+}
+
+static NSString *chartTitle(NSString *key) {
+  NSString *title = localize(key);
+  if ([title hasSuffix:@":"])
+    title = [title substringToIndex:title.length - 1];
+  return title;
+}
+
+static NSImage *drawNetworkChart(void) {
+  double down = netInHistory[SPARKLINE_HISTORY_SIZE - 1];
+  double up = netOutHistory[SPARKLINE_HISTORY_SIZE - 1];
+  return drawHistoryChart(
+      netInHistory, netOutHistory, SPARKLINE_HISTORY_SIZE,
+      [NSColor systemBlueColor], chartTitle(@"Menu_NETWORK"),
+      [NSString stringWithFormat:@"↓ %@", formatThroughput(down)],
+      [NSString stringWithFormat:@"↑ %@", formatThroughput(up)], YES);
+}
+
+static NSImage *drawDiskChart(void) {
+  double read = diskReadHistory[SPARKLINE_HISTORY_SIZE - 1];
+  double write = diskWriteHistory[SPARKLINE_HISTORY_SIZE - 1];
+  return drawHistoryChart(
+      diskReadHistory, diskWriteHistory, SPARKLINE_HISTORY_SIZE,
+      [NSColor systemYellowColor], chartTitle(@"Menu_DISK"),
+      [NSString stringWithFormat:@"R %@", formatThroughput(read)],
+      [NSString stringWithFormat:@"W %@", formatThroughput(write)], YES);
 }
 
 static void persistConfig(void) {
@@ -1942,6 +2046,9 @@ static void buildMenu(void) {
         drawSparklineChart(memHistory, SPARKLINE_HISTORY_SIZE, memColor(),
                            localize(@"Menu_RAM"), 0, @"0.0 / 0 GB"));
 
+    g_delegate.diskSparkItem = makeSparkItem(drawDiskChart());
+    g_delegate.netSparkItem = makeSparkItem(drawNetworkChart());
+
     g_panelColumns = @[
       @[
         @[
@@ -1979,7 +2086,8 @@ static void buildMenu(void) {
     ];
     g_panelSparks = @[
       g_delegate.cpuSparkItem, g_delegate.gpuSparkItem,
-      g_delegate.aneSparkItem, g_delegate.memSparkItem
+      g_delegate.aneSparkItem, g_delegate.memSparkItem,
+      g_delegate.diskSparkItem, g_delegate.netSparkItem
     ];
 
     MactopPanel *panel = [[MactopPanel alloc]
@@ -2179,6 +2287,10 @@ void cleanupMenuBar(void) {
                (double)metrics.mem_total_bytes * 100.0;
     }
     pushHistory(memHistory, memPct);
+    pushHistory(netInHistory, metrics.net_in_bytes_per_sec);
+    pushHistory(netOutHistory, metrics.net_out_bytes_per_sec);
+    pushHistory(diskReadHistory, metrics.disk_read_kb_per_sec * 1024.0);
+    pushHistory(diskWriteHistory, metrics.disk_write_kb_per_sec * 1024.0);
 
     g_coreClusters[0] = metrics.e_core_count;
     g_coreClusters[1] = metrics.p_core_count;
@@ -2371,6 +2483,10 @@ void cleanupMenuBar(void) {
     iv.imageView.image =
         drawSparklineChart(memHistory, SPARKLINE_HISTORY_SIZE, memColor(),
                            localize(@"Menu_RAM"), memPct, memValStr);
+    iv = (MactopImageView *)self.diskSparkItem.view;
+    iv.imageView.image = drawDiskChart();
+    iv = (MactopImageView *)self.netSparkItem.view;
+    iv.imageView.image = drawNetworkChart();
 
     // Fan data — show/hide individual items based on count
     MactopRow *fanItems[4] = {self.fan0Item, self.fan1Item, self.fan2Item, self.fan3Item};
