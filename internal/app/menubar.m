@@ -161,6 +161,28 @@ static void closePanel(void);
 static const CGFloat kStatusBarWidth = 16;
 static const CGFloat kCoreColumnW = 2;
 static const CGFloat kCoreColumnGap = 1;
+static const CGFloat kCoreClusterGap = 3;
+
+// Core counts per cluster in the order cores are listed (efficiency,
+// performance, super), refreshed with every sample. The per-core bar leaves a
+// wider gap where one cluster ends and the next begins.
+static int g_coreClusters[3] = {0, 0, 0};
+
+static BOOL coreStartsCluster(int index, int coreCount) {
+  int first = g_coreClusters[0];
+  int second = first + g_coreClusters[1];
+  if (second + g_coreClusters[2] != coreCount || index <= 0)
+    return NO;
+  return index == first || index == second;
+}
+
+static CGFloat coreBarWidth(int coreCount) {
+  CGFloat width = coreCount * kCoreColumnW;
+  for (int i = 1; i < coreCount; i++) {
+    width += coreStartsCluster(i, coreCount) ? kCoreClusterGap : kCoreColumnGap;
+  }
+  return width;
+}
 
 // ---- Panel geometry ----
 // The dropdown is a panel laid out in three columns of rows, a 2x2 grid of
@@ -1104,10 +1126,13 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
   CGFloat bx = x + labelW;
 
   if (coreCount > 0) {
-    CGFloat colGap = kCoreColumnGap;
-    CGFloat colW = (barW - colGap * (coreCount - 1)) / coreCount;
+    CGFloat colW = kCoreColumnW;
+    CGFloat cx = bx;
     for (int i = 0; i < coreCount; i++) {
-      CGFloat cx = bx + i * (colW + colGap);
+      if (i > 0) {
+        cx += colW + (coreStartsCluster(i, coreCount) ? kCoreClusterGap
+                                                      : kCoreColumnGap);
+      }
       [statusBarTrackColor() set];
       NSRectFillUsingOperation(NSMakeRect(cx, barY, colW, barH),
                                NSCompositingOperationSourceOver);
@@ -1212,9 +1237,7 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   // so the per-core columns have some vertical resolution.
   BOOL splitCores = g_config.show_cpu && g_config.show_cpu_cores &&
                     cores != NULL && coreCount > 0;
-  CGFloat cpuBarW =
-      splitCores ? coreCount * kCoreColumnW + (coreCount - 1) * kCoreColumnGap
-                 : barW;
+  CGFloat cpuBarW = splitCores ? coreBarWidth(coreCount) : barW;
   CGFloat cpuBarH = splitCores ? MAX(barH, h - 6) : barH;
   CGFloat cpuSectionW = labelW + cpuBarW + percentW;
 
@@ -2129,6 +2152,9 @@ void cleanupMenuBar(void) {
     }
     pushHistory(memHistory, memPct);
 
+    g_coreClusters[0] = metrics.e_core_count;
+    g_coreClusters[1] = metrics.p_core_count;
+    g_coreClusters[2] = metrics.s_core_count;
     self.statusItem.button.image =
         drawStatusBarImage(cpuShown, gpuShown, metrics.ane_percent, memPct,
                            metrics.total_watts,
