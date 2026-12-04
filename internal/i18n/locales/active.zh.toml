@@ -377,7 +377,7 @@ Menu_EffectiveUsageHint = "使用率 × 当前频率 / 最高频率"
 Menu_GPUArea = "以面积绘制 GPU 条"
 Menu_GPUAreaHint = "宽度为使用率，高度为当前频率 / 最高频率"
 Menu_BarOrder = "栏目排列顺序："
-Menu_DiskRate = "读 %.0f KB/s  写 %.0f KB/s"
+Menu_DiskRate = "读 %@  写 %@"
 Menu_FanItem = "风扇 %d"
 
 Overlay_DRAM = "DRAM"

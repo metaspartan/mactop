@@ -376,7 +376,7 @@ Menu_EffectiveUsageHint = "Auslastung skaliert mit aktueller / maximaler Frequen
 Menu_GPUArea = "GPU-Leiste als Fläche zeichnen"
 Menu_GPUAreaHint = "Breite ist Auslastung, Höhe ist aktuelle / maximale Frequenz"
 Menu_BarOrder = "Balkenreihenfolge:"
-Menu_DiskRate = "L %.0f KB/s  S %.0f KB/s"
+Menu_DiskRate = "L %@  S %@"
 Menu_FanItem = "Lüfter %d"
 
 Overlay_DRAM = "DRAM"

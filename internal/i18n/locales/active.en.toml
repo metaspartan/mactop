@@ -392,7 +392,7 @@ Menu_EffectiveUsageHint = "Usage scaled by current / maximum frequency"
 Menu_GPUArea = "Draw GPU Bar as Area"
 Menu_GPUAreaHint = "Width is usage, height is current / maximum frequency"
 Menu_BarOrder = "Bar Item Order:"
-Menu_DiskRate = "R %.0f KB/s  W %.0f KB/s"
+Menu_DiskRate = "R %@  W %@"
 Menu_FanItem = "Fan %d"
 
 Overlay_DRAM = "DRAM"

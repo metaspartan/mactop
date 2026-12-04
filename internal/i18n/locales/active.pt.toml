@@ -375,7 +375,7 @@ Menu_EffectiveUsageHint = "Utilização escalada pela frequência atual / máxim
 Menu_GPUArea = "Desenhar barra da GPU como área"
 Menu_GPUAreaHint = "A largura é a utilização, a altura é a frequência atual / máxima"
 Menu_BarOrder = "Ordem das barras:"
-Menu_DiskRate = "L %.0f KB/s  E %.0f KB/s"
+Menu_DiskRate = "L %@  E %@"
 Menu_FanItem = "Ventoinha %d"
 
 Overlay_DRAM = "DRAM"

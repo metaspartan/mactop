@@ -376,7 +376,7 @@ Menu_EffectiveUsageHint = "การใช้งานคูณด้วยค�
 Menu_GPUArea = "วาดแถบ GPU เป็นพื้นที่"
 Menu_GPUAreaHint = "ความกว้างคือการใช้งาน ความสูงคือความถี่ปัจจุบัน / สูงสุด"
 Menu_BarOrder = "ลำดับรายการแถบ:"
-Menu_DiskRate = "อ่าน %.0f KB/s  เขียน %.0f KB/s"
+Menu_DiskRate = "อ่าน %@  เขียน %@"
 Menu_FanItem = "พัดลม %d"
 
 Overlay_DRAM = "DRAM"

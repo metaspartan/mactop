@@ -376,7 +376,7 @@ Menu_EffectiveUsageHint = "사용률 × 현재 주파수 / 최대 주파수"
 Menu_GPUArea = "GPU 막대를 면적으로 표시"
 Menu_GPUAreaHint = "너비는 사용률, 높이는 현재 주파수 / 최대 주파수"
 Menu_BarOrder = "막대 항목 순서:"
-Menu_DiskRate = "읽기 %.0f KB/s  쓰기 %.0f KB/s"
+Menu_DiskRate = "읽기 %@  쓰기 %@"
 Menu_FanItem = "팬 %d"
 
 Overlay_DRAM = "DRAM"

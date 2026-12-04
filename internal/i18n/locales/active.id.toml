@@ -376,7 +376,7 @@ Menu_EffectiveUsageHint = "Penggunaan diskalakan dengan frekuensi saat ini / mak
 Menu_GPUArea = "Gambar bilah GPU sebagai area"
 Menu_GPUAreaHint = "Lebar adalah penggunaan, tinggi adalah frekuensi saat ini / maksimum"
 Menu_BarOrder = "Urutan Item Bar:"
-Menu_DiskRate = "B %.0f KB/s  T %.0f KB/s"
+Menu_DiskRate = "B %@  T %@"
 Menu_FanItem = "Kipas %d"
 
 Overlay_DRAM = "DRAM"

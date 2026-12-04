@@ -376,7 +376,7 @@ Menu_EffectiveUsageHint = "الاستخدام مضروبًا في التردد �
 Menu_GPUArea = "رسم شريط GPU كمساحة"
 Menu_GPUAreaHint = "العرض هو الاستخدام والارتفاع هو التردد الحالي / الأقصى"
 Menu_BarOrder = "ترتيب عناصر الشريط:"
-Menu_DiskRate = "ق %.0f KB/s  ك %.0f KB/s"
+Menu_DiskRate = "ق %@  ك %@"
 Menu_FanItem = "مروحة %d"
 
 Overlay_DRAM = "DRAM"

@@ -376,7 +376,7 @@ Menu_EffectiveUsageHint = "Gebruik geschaald met huidige / maximale frequentie"
 Menu_GPUArea = "GPU-balk als vlak tekenen"
 Menu_GPUAreaHint = "Breedte is gebruik, hoogte is huidige / maximale frequentie"
 Menu_BarOrder = "Balkvolgorde:"
-Menu_DiskRate = "L %.0f KB/s  S %.0f KB/s"
+Menu_DiskRate = "L %@  S %@"
 Menu_FanItem = "Ventilator %d"
 
 Overlay_DRAM = "DRAM"

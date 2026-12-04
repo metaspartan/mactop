@@ -2432,9 +2432,14 @@ void cleanupMenuBar(void) {
 
     v = (MactopMetricView *)self.diskItem.view;
     [v setTwoToneLabel:localize(@"Menu_Disk")
-                 value:[NSString stringWithFormat:localize(@"Menu_DiskRate"),
-                                                  metrics.disk_read_kb_per_sec,
-                                                  metrics.disk_write_kb_per_sec]];
+                 value:[NSString
+                           stringWithFormat:localize(@"Menu_DiskRate"),
+                                            formatThroughput(
+                                                metrics.disk_read_kb_per_sec *
+                                                1024.0),
+                                            formatThroughput(
+                                                metrics.disk_write_kb_per_sec *
+                                                1024.0)]];
 
     v = (MactopMetricView *)self.powerTotalItem.view;
     [v setTwoToneLabel:localize(@"Menu_Total")

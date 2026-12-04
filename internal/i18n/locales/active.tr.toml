@@ -376,7 +376,7 @@ Menu_EffectiveUsageHint = "Kullanım, mevcut / maksimum frekansla ölçeklenir"
 Menu_GPUArea = "GPU Çubuğunu Alan Olarak Çiz"
 Menu_GPUAreaHint = "Genişlik kullanım, yükseklik mevcut / maksimum frekanstır"
 Menu_BarOrder = "Çubuk Sırası:"
-Menu_DiskRate = "O %.0f KB/s  Y %.0f KB/s"
+Menu_DiskRate = "O %@  Y %@"
 Menu_FanItem = "Fan %d"
 
 Overlay_DRAM = "DRAM"
