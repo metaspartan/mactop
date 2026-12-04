@@ -214,6 +214,7 @@ Interwał odświeżania: %dms
 --pid: Monitoruj konkretny PID (--pid 1234)
 --fan-control: Interaktywne sterowanie wentylatorami (SMC)*
 --menubar: Tryb paska menu macOS
+--no-tui: Z --menubar lub --overlay: uruchom bez interfejsu terminala (terminal nie jest potrzebny)
 
 Plik motywu: utwórz theme.json w $XDG_CONFIG_HOME/mactop lub ~/.mactop dla niestandardowych kolorów.
 """
@@ -276,7 +277,8 @@ Opcje:
       --unit-disk <jedn>    Jednostka dysku: auto, byte, kb, mb, gb (domyślnie: auto)
       --unit-temp <jedn>    Jednostka temperatury: celsius, fahrenheit (domyślnie: celsius)
       --pid <pid>         Monitoruj konkretny proces po PID
-      --menubar           Uruchom jako element paska menu macOS (bez TUI)
+      --menubar           Uruchom jako element paska menu macOS
+      --no-tui            Z --menubar lub --overlay: uruchom bez interfejsu terminala (terminal nie jest potrzebny)
       --overlay           Pokaż pływające okno HUD nad wszystkimi aplikacjami
       --overlay-sections  Widoczne sekcje oddzielone przecinkami (np. cpu,gpu,memory,power)
       --overlay-opacity   Przezroczystość okna overlay, 0.15-1.0 (domyślnie: 0.88)

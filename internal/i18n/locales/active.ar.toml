@@ -214,6 +214,7 @@ mactop أداة مراقبة مفتوحة المصدر لـ Apple Silicon كتب
 --pid: مراقبة PID محدد (--pid 1234)
 --fan-control: تحكم تفاعلي بالمراوح (SMC)*
 --menubar: وضع شريط قوائم macOS
+--no-tui: مع --menubar أو --overlay: التشغيل بدون واجهة الطرفية (لا حاجة إلى طرفية)
 
 ملف السمة: أنشئ theme.json في $XDG_CONFIG_HOME/mactop أو ~/.mactop لألوان مخصصة.
 """
@@ -276,7 +277,8 @@ CLI_HelpText = """
       --unit-disk <وحدة>    وحدة القرص: auto, byte, kb, mb, gb (الافتراضي: auto)
       --unit-temp <وحدة>    وحدة الحرارة: celsius, fahrenheit (الافتراضي: celsius)
       --pid <pid>         مراقبة عملية محددة بواسطة PID
-      --menubar           تشغيل كعنصر شريط قوائم macOS (بدون TUI)
+      --menubar           تشغيل كعنصر شريط قوائم macOS
+      --no-tui            مع --menubar أو --overlay: التشغيل بدون واجهة الطرفية (لا حاجة إلى طرفية)
       --overlay           عرض نافذة HUD عائمة فوق جميع التطبيقات
       --overlay-sections  أقسام مرئية مفصولة بفواصل (مثل cpu,gpu,memory,power)
       --overlay-opacity   شفافية نافذة overlay, 0.15-1.0 (الافتراضي: 0.88)

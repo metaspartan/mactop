@@ -214,7 +214,8 @@ Prometheus 메트릭: %s
 --bg: UI 배경색 설정 (이름 또는 16진수, 예: mocha-base, #22212C)
 --pid: PID로 특정 프로세스 모니터링 (예: --pid 1234)
 --fan-control: 대화형 팬 속도 제어 활성화 (SMC에 기록, 주의 사용*)
---menubar: macOS 메뉴 막대 상태 항목으로 실행 (TUI 없음)
+--menubar: macOS 메뉴 막대 상태 항목으로 실행
+--no-tui: --menubar 또는 --overlay와 함께: 터미널 UI 없이 실행 (터미널 불필요)
 
 테마 파일: 사용자 정의 색상을 위해 $XDG_CONFIG_HOME/mactop 또는 ~/.mactop 에 theme.json 을 생성하세요
 """
@@ -276,7 +277,8 @@ CLI_HelpText = """
       --unit-disk <unit>    디스크 단위: auto, byte, kb, mb, gb (기본값: auto)
       --unit-temp <unit>    온도 단위: celsius, fahrenheit (기본값: celsius)
       --pid <pid>         PID로 특정 프로세스 모니터링
-      --menubar           macOS 메뉴 막대 항목으로 실행 (TUI 없음)
+      --menubar           macOS 메뉴 막대 항목으로 실행
+      --no-tui            --menubar 또는 --overlay와 함께: 터미널 UI 없이 실행 (터미널 불필요)
       --overlay           모든 앱 위에 떠 있는 HUD 창 표시
       --overlay-sections  표시할 섹션을 쉼표로 구분해 지정 (예: cpu,gpu,memory,power)
       --overlay-opacity   오버레이 창 투명도, 0.15-1.0 (기본값: 0.88)

@@ -214,6 +214,7 @@ Prometheusメトリクス: %s
 --pid: 特定プロセスの監視 (--pid 1234)
 --fan-control: インタラクティブなファン速度制御 (SMC変更)*
 --menubar: macOSメニューバーステータス項目モード
+--no-tui: --menubar または --overlay と併用: ターミナル UI なしで実行 (ターミナル不要)
 
 テーマファイル設定：色変更は $XDG_CONFIG_HOME/mactop または ~/.mactop に theme.json を作成してください
 """
@@ -276,7 +277,8 @@ CLI_HelpText = """
       --unit-disk <unit>    ディスク単位: auto, byte, kb, mb, gb (デフォルト: auto)
       --unit-temp <unit>    温度単位: celsius, fahrenheit (デフォルト: celsius)
       --pid <pid>         PID を指定して特定プロセスを監視
-      --menubar           macOS メニューバー項目として実行 (TUI なし)
+      --menubar           macOS メニューバー項目として実行
+      --no-tui            --menubar または --overlay と併用: ターミナル UI なしで実行 (ターミナル不要)
       --overlay           すべてのアプリの上に浮動 HUD ウィンドウを表示
       --overlay-sections  表示するセクションをカンマ区切りで指定 (例: cpu,gpu,memory,power)
       --overlay-opacity   オーバーレイの透明度、0.15-1.0 (デフォルト: 0.88)

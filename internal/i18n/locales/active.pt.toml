@@ -214,6 +214,7 @@ Intervalo: %dms
 --pid: --pid 123
 --fan-control: Controle da ventoinha (SMC)*
 --menubar: Barra de Menus macOS
+--no-tui: Com --menubar ou --overlay: executar sem a interface de terminal (não requer terminal)
 
 Crie theme.json em $XDG_CONFIG_HOME/mactop ou ~/.mactop para cores customizadas!
 """
@@ -275,7 +276,8 @@ Opções:
       --unit-disk <unit>    Unidade de disco: auto, byte, kb, mb, gb (predefinição: auto)
       --unit-temp <unit>    Unidade de temperatura: celsius, fahrenheit (predefinição: celsius)
       --pid <pid>         Monitorizar um processo específico por PID
-      --menubar           Executar como item da barra de menus do macOS (sem TUI)
+      --menubar           Executar como item da barra de menus do macOS
+      --no-tui            Com --menubar ou --overlay: executar sem a interface de terminal (não requer terminal)
       --overlay           Mostrar uma janela HUD flutuante sobre todas as apps
       --overlay-sections  Secções visíveis separadas por vírgulas (ex.: cpu,gpu,memory,power)
       --overlay-opacity   Opacidade da janela overlay, 0.15-1.0 (predefinição: 0.88)
