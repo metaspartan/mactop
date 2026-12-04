@@ -61,6 +61,7 @@ typedef struct {
     int show_percent;
     int font_size;
     int power_font_size;
+    int system_colors;
     char cpu_color[8];
     char gpu_color[8];
     char ane_color[8];
@@ -153,6 +154,7 @@ func applyMenuBarConfig() {
 	ccfg.show_percent = boolToInt(mbCfg.ShowPercent, 0)
 	ccfg.font_size = C.int(mbCfg.FontSize)
 	ccfg.power_font_size = C.int(mbCfg.PowerFontSize)
+	ccfg.system_colors = boolToInt(mbCfg.SystemColors, 1)
 	copyColorToCBuf(&ccfg.cpu_color, mbCfg.CPUColor)
 	copyColorToCBuf(&ccfg.gpu_color, mbCfg.GPUColor)
 	copyColorToCBuf(&ccfg.ane_color, mbCfg.ANEColor)
@@ -171,7 +173,7 @@ func cBoolToPtr(v C.int) *bool {
 //
 //export GoSaveMenuBarConfig
 func GoSaveMenuBarConfig(statusBarWidth, statusBarHeight, sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent,
-	fontSize, powerFontSize C.int,
+	fontSize, powerFontSize, systemColors C.int,
 	cpuHex, gpuHex, aneHex, memHex, labelHex *C.char) {
 	if currentConfig.MenuBar == nil {
 		currentConfig.MenuBar = &MenuBarConfig{}
@@ -196,6 +198,7 @@ func GoSaveMenuBarConfig(statusBarWidth, statusBarHeight, sparklineWidth, sparkl
 	m.ShowMemory = cBoolToPtr(showMem)
 	m.ShowPower = cBoolToPtr(showPower)
 	m.ShowPercent = cBoolToPtr(showPercent)
+	m.SystemColors = cBoolToPtr(systemColors)
 
 	if fontSize > 0 {
 		m.FontSize = int(fontSize)

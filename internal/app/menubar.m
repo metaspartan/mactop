@@ -67,6 +67,7 @@ typedef struct {
   int show_percent;
   int font_size;
   int power_font_size;
+  int system_colors;
   char cpu_color[8];
   char gpu_color[8];
   char ane_color[8];
@@ -80,6 +81,7 @@ extern void GoSaveMenuBarConfig(int statusBarWidth, int statusBarHeight,
                                 int showCPU, int showGPU, int showANE,
                                 int showMem, int showPower, int showPercent,
                                 int fontSize, int powerFontSize,
+                                int systemColors,
                                 const char *cpuHex, const char *gpuHex,
                                 const char *aneHex, const char *memHex,
                                 const char *labelHex);
@@ -98,6 +100,7 @@ static menubar_config_t g_config = {
     .show_percent = 0,
     .font_size = 10,
     .power_font_size = 11,
+    .system_colors = 1,
     .cpu_color = "",
     .gpu_color = "",
     .ane_color = "",
@@ -187,15 +190,33 @@ static NSColor *memColor(void) {
   NSColor *c = colorFromHex(g_config.mem_color);
   return c ?: [NSColor systemPurpleColor];
 }
+static BOOL useSystemColors(void) { return g_config.system_colors != 0; }
+
 static NSColor *menuBarLabelColor(void) {
+  if (useSystemColors())
+    return [NSColor labelColor];
   NSColor *c = colorFromHex(g_config.label_color);
   return c ?: [NSColor labelColor];
+}
+
+// Colors for the status item image. With system colors the image is a
+// template: only alpha matters and macOS tints it black or white to suit
+// whatever is behind the menu bar.
+static NSColor *statusTextColor(void) {
+  return useSystemColors() ? [NSColor blackColor] : menuBarLabelColor();
+}
+static NSColor *statusBarFillColor(NSColor *configured) {
+  return useSystemColors() ? [NSColor blackColor] : configured;
+}
+static NSColor *statusBarTrackColor(void) {
+  return useSystemColors() ? [NSColor colorWithWhite:0.0 alpha:0.25]
+                           : [NSColor colorWithWhite:0.5 alpha:0.2];
 }
 
 static NSColor *labelDimColor(void) {
   // Dimmed variant of the configured label color (or system secondaryLabelColor
   // when no override is set, to preserve the default appearance).
-  if (g_config.label_color[0] == '\0')
+  if (useSystemColors() || g_config.label_color[0] == '\0')
     return [NSColor secondaryLabelColor];
   return [menuBarLabelColor() colorWithAlphaComponent:0.7];
 }
@@ -404,6 +425,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSButton *memCheck;
 @property(strong) NSButton *powerCheck;
 @property(strong) NSButton *percentCheck;
+@property(strong) NSButton *systemColorsCheck;
 @property(strong) NSSlider *widthSlider;
 @property(strong) NSTextField *widthLabel;
 @property(strong) NSSlider *heightSlider;
@@ -423,7 +445,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 
 - (instancetype)init {
   CGFloat w = 320;
-  CGFloat h = 560;
+  CGFloat h = 590;
   NSRect frame = NSMakeRect(0, 0, w, h);
   NSWindow *window = [[NSWindow alloc]
       initWithContentRect:frame
@@ -579,7 +601,15 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   NSTextField *cl = [NSTextField labelWithString:localize(@"Menu_Colors")];
   cl.frame = NSMakeRect(x, y, lw, lh);
   [view addSubview:cl];
-  y -= 30;
+  y -= 26;
+
+  _systemColorsCheck =
+      [NSButton checkboxWithTitle:localize(@"Menu_UseSystemColors")
+                           target:self
+                           action:@selector(toggleChanged:)];
+  _systemColorsCheck.frame = NSMakeRect(x, y, 280, lh);
+  [view addSubview:_systemColorsCheck];
+  y -= 34;
 
   // Explicit Layout (No Blocks) to fix overlap
   // Row 1: CPU, GPU
@@ -662,6 +692,9 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
       g_config.show_power ? NSControlStateValueOn : NSControlStateValueOff;
   _percentCheck.state =
       g_config.show_percent ? NSControlStateValueOn : NSControlStateValueOff;
+  _systemColorsCheck.state =
+      useSystemColors() ? NSControlStateValueOn : NSControlStateValueOff;
+  [self syncColorWellsEnabled];
 
   _widthSlider.integerValue = g_config.status_bar_width;
   _widthLabel.stringValue =
@@ -686,6 +719,15 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   _labelColorWell.color = menuBarLabelColor();
 }
 
+- (void)syncColorWellsEnabled {
+  BOOL custom = !useSystemColors();
+  _cpuColorWell.enabled = custom;
+  _gpuColorWell.enabled = custom;
+  _aneColorWell.enabled = custom;
+  _memColorWell.enabled = custom;
+  _labelColorWell.enabled = custom;
+}
+
 - (void)toggleChanged:(id)sender {
   g_config.show_cpu = _cpuCheck.state == NSControlStateValueOn;
   g_config.show_gpu = _gpuCheck.state == NSControlStateValueOn;
@@ -693,6 +735,9 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   g_config.show_memory = _memCheck.state == NSControlStateValueOn;
   g_config.show_power = _powerCheck.state == NSControlStateValueOn;
   g_config.show_percent = _percentCheck.state == NSControlStateValueOn;
+  g_config.system_colors = _systemColorsCheck.state == NSControlStateValueOn;
+  [self syncColorWellsEnabled];
+  refreshAllMenuColors();
   persistConfig();
 }
 
@@ -815,7 +860,7 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
                                                 weight:NSFontWeightBold];
   NSDictionary *la = @{
     NSFontAttributeName : lf,
-    NSForegroundColorAttributeName : menuBarLabelColor()
+    NSForegroundColorAttributeName : statusTextColor()
   };
   NSSize ls = [label sizeWithAttributes:la];
   CGFloat labelW = ls.width + 4;
@@ -826,7 +871,7 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
 
   CGFloat bx = x + labelW;
 
-  [[NSColor colorWithWhite:0.5 alpha:0.2] set];
+  [statusBarTrackColor() set];
   NSBezierPath *track =
       [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, barY, barW, barH)
                                       xRadius:2
@@ -834,7 +879,7 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
   [track fill];
 
   if (fill > 0) {
-    [color set];
+    [statusBarFillColor(color) set];
     NSBezierPath *bar =
         [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, barY, fill, barH)
                                         xRadius:2
@@ -847,7 +892,7 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
                                                   weight:NSFontWeightRegular];
     NSDictionary *pa = @{
       NSFontAttributeName : pf,
-      NSForegroundColorAttributeName : menuBarLabelColor()
+      NSForegroundColorAttributeName : statusTextColor()
     };
     NSString *pStr = [NSString stringWithFormat:@"%.0f%%", pct];
     CGFloat px = bx + barW + 4;
@@ -903,7 +948,7 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                                                   weight:NSFontWeightMedium];
     wattAttrs = @{
       NSFontAttributeName : pf,
-      NSForegroundColorAttributeName : menuBarLabelColor()
+      NSForegroundColorAttributeName : statusTextColor()
     };
     textW = [wattStr sizeWithAttributes:wattAttrs].width;
   }
@@ -949,24 +994,34 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   }
 
   [img unlockFocus];
-  [img setTemplate:NO];
+  [img setTemplate:useSystemColors()];
   return img;
 }
 
 // Sparkline helper
-static NSImage *drawSparklineChart(double *history, int count, NSColor *color,
-                                   NSString *label, double currentVal,
-                                   NSString *valOverride) {
-  // Same implementation
+static NSImage *drawSparklineChart(double *history, int count,
+                                   NSColor *seriesColor, NSString *label,
+                                   double currentVal, NSString *valOverride) {
+  // Drawn by a handler at display time, not into a bitmap now, so that
+  // labelColor resolves against the menu's appearance.
   CGFloat w = (CGFloat)g_config.sparkline_width;
   CGFloat h = (CGFloat)g_config.sparkline_height;
-  NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(w, h)];
-  [img lockFocus];
+  NSData *snapshot = [NSData dataWithBytes:history
+                                    length:(NSUInteger)count * sizeof(double)];
+  BOOL systemColors = useSystemColors();
+  NSImage *img = [NSImage imageWithSize:NSMakeSize(w, h)
+                                flipped:NO
+                         drawingHandler:^BOOL(NSRect dstRect) {
+  const double *history = (const double *)snapshot.bytes;
+  NSColor *color = systemColors ? [NSColor labelColor] : seriesColor;
   CGFloat padL = 4, padR = 4, padT = 22, padB = 4;
   CGFloat chartW = w - padL - padR;
   CGFloat chartH = h - padT - padB;
   double maxVal = 100.0;
-  [[NSColor colorWithWhite:1.0 alpha:0.08] set];
+  if (systemColors)
+    [[[NSColor labelColor] colorWithAlphaComponent:0.12] set];
+  else
+    [[NSColor colorWithWhite:1.0 alpha:0.08] set];
   for (int g = 1; g <= 3; g++) {
     CGFloat gy = padB + (chartH * (CGFloat)g / 4.0);
     NSBezierPath *gridLine = [NSBezierPath bezierPath];
@@ -1022,7 +1077,8 @@ static NSImage *drawSparklineChart(double *history, int count, NSColor *color,
   NSSize valSize = [valStr sizeWithAttributes:valAttrs];
   [valStr drawAtPoint:NSMakePoint(w - padR - valSize.width - 2, h - padT + 2)
        withAttributes:valAttrs];
-  [img unlockFocus];
+  return YES;
+  }];
   [img setTemplate:NO];
   return img;
 }
@@ -1045,7 +1101,8 @@ static void persistConfig(void) {
             g_config.sparkline_width, g_config.sparkline_height,
             g_config.show_cpu, g_config.show_gpu, g_config.show_ane,
             g_config.show_memory, g_config.show_power, g_config.show_percent,
-            g_config.font_size, g_config.power_font_size, g_config.cpu_color,
+            g_config.font_size, g_config.power_font_size,
+            g_config.system_colors, g_config.cpu_color,
             g_config.gpu_color, g_config.ane_color, g_config.mem_color,
             g_config.label_color);
       });
