@@ -16,6 +16,9 @@ typedef struct {
   double gpu_percent;
   double cpu_effective_percent;
   double gpu_effective_percent;
+  int core_count;
+  double core_percent[64];
+  double core_effective_percent[64];
   double ane_percent;
   int gpu_freq_mhz;
   uint64_t mem_used_bytes;
@@ -68,6 +71,7 @@ typedef struct {
   int show_power;
   int show_percent;
   int show_effective;
+  int show_cpu_cores;
   int font_size;
   int power_font_size;
   int system_colors;
@@ -83,7 +87,7 @@ extern void GoSaveMenuBarConfig(int statusBarWidth, int statusBarHeight,
                                 int sparklineWidth, int sparklineHeight,
                                 int showCPU, int showGPU, int showANE,
                                 int showMem, int showPower, int showPercent,
-                                int showEffective,
+                                int showEffective, int showCPUCores,
                                 int fontSize, int powerFontSize,
                                 int systemColors,
                                 const char *cpuHex, const char *gpuHex,
@@ -103,6 +107,7 @@ static menubar_config_t g_config = {
     .show_power = 1,
     .show_percent = 0,
     .show_effective = 0,
+    .show_cpu_cores = 0,
     .font_size = 10,
     .power_font_size = 11,
     .system_colors = 1,
@@ -131,7 +136,8 @@ static NSColor *labelDimColor(void);
 static NSColor *valueColor(void);
 static NSColor *headerColor(void);
 static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
-                                   double memPct, double watts);
+                                   double memPct, double watts,
+                                   const double *cores, int coreCount);
 static NSImage *drawSparklineChart(double *history, int count, NSColor *color,
                                    NSString *label, double currentVal,
                                    NSString *valOverride);
@@ -433,6 +439,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSButton *powerCheck;
 @property(strong) NSButton *percentCheck;
 @property(strong) NSButton *effectiveCheck;
+@property(strong) NSButton *coresCheck;
 @property(strong) NSButton *systemColorsCheck;
 @property(strong) NSSlider *widthSlider;
 @property(strong) NSTextField *widthLabel;
@@ -453,7 +460,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 
 - (instancetype)init {
   CGFloat w = 320;
-  CGFloat h = 614;
+  CGFloat h = 638;
   NSRect frame = NSMakeRect(0, 0, w, h);
   NSWindow *window = [[NSWindow alloc]
       initWithContentRect:frame
@@ -537,6 +544,13 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   _effectiveCheck.frame = NSMakeRect(x, y, 280, lh);
   _effectiveCheck.toolTip = localize(@"Menu_EffectiveUsageHint");
   [view addSubview:_effectiveCheck];
+  y -= 24;
+
+  _coresCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowCPUCores")
+                                     target:self
+                                     action:@selector(toggleChanged:)];
+  _coresCheck.frame = NSMakeRect(x, y, 280, lh);
+  [view addSubview:_coresCheck];
   y -= 32;
 
   // --- Adjustments ---
@@ -711,6 +725,8 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
       g_config.show_percent ? NSControlStateValueOn : NSControlStateValueOff;
   _effectiveCheck.state =
       g_config.show_effective ? NSControlStateValueOn : NSControlStateValueOff;
+  _coresCheck.state =
+      g_config.show_cpu_cores ? NSControlStateValueOn : NSControlStateValueOff;
   _systemColorsCheck.state =
       useSystemColors() ? NSControlStateValueOn : NSControlStateValueOff;
   [self syncColorWellsEnabled];
@@ -755,6 +771,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   g_config.show_power = _powerCheck.state == NSControlStateValueOn;
   g_config.show_percent = _percentCheck.state == NSControlStateValueOn;
   g_config.show_effective = _effectiveCheck.state == NSControlStateValueOn;
+  g_config.show_cpu_cores = _coresCheck.state == NSControlStateValueOn;
   g_config.system_colors = _systemColorsCheck.state == NSControlStateValueOn;
   [self syncColorWellsEnabled];
   refreshAllMenuColors();
@@ -866,9 +883,11 @@ static NSMenuItem *makeBrandingItem(void) {
 
 // ---- Drawing ----
 
+// With coreCount > 0 the bar area is split into one column per core, each
+// filling bottom-up; pct is still what the percentage text shows.
 static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
-                     CGFloat barY, CGFloat barW, CGFloat barH,
-                     int showPercent) {
+                     CGFloat barY, CGFloat barW, CGFloat barH, int showPercent,
+                     const double *cores, int coreCount) {
   CGFloat fill = (pct / 100.0) * barW;
   if (fill < 1.0 && pct > 0)
     fill = 1.0;
@@ -891,20 +910,41 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
 
   CGFloat bx = x + labelW;
 
-  [statusBarTrackColor() set];
-  NSBezierPath *track =
-      [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, barY, barW, barH)
-                                      xRadius:2
-                                      yRadius:2];
-  [track fill];
-
-  if (fill > 0) {
-    [statusBarFillColor(color) set];
-    NSBezierPath *bar =
-        [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, barY, fill, barH)
+  if (coreCount > 0) {
+    // Drop the 1px gap when columns would get thinner than the gap itself
+    CGFloat colGap = (barW / coreCount >= 3.0) ? 1.0 : 0.0;
+    CGFloat colW = (barW - colGap * (coreCount - 1)) / coreCount;
+    for (int i = 0; i < coreCount; i++) {
+      CGFloat cx = bx + i * (colW + colGap);
+      [statusBarTrackColor() set];
+      NSRectFillUsingOperation(NSMakeRect(cx, barY, colW, barH),
+                               NSCompositingOperationSourceOver);
+      double cp = cores[i] < 0 ? 0 : (cores[i] > 100 ? 100 : cores[i]);
+      CGFloat colH = (cp / 100.0) * barH;
+      if (colH < 1.0 && cp > 0)
+        colH = 1.0;
+      if (colH > 0) {
+        [statusBarFillColor(color) set];
+        NSRectFillUsingOperation(NSMakeRect(cx, barY, colW, colH),
+                                 NSCompositingOperationSourceOver);
+      }
+    }
+  } else {
+    [statusBarTrackColor() set];
+    NSBezierPath *track =
+        [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, barY, barW, barH)
                                         xRadius:2
                                         yRadius:2];
-    [bar fill];
+    [track fill];
+
+    if (fill > 0) {
+      [statusBarFillColor(color) set];
+      NSBezierPath *bar = [NSBezierPath
+          bezierPathWithRoundedRect:NSMakeRect(bx, barY, fill, barH)
+                            xRadius:2
+                            yRadius:2];
+      [bar fill];
+    }
   }
 
   if (showPercent) {
@@ -922,7 +962,8 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
 }
 
 static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
-                                   double memPct, double watts) {
+                                   double memPct, double watts,
+                                   const double *cores, int coreCount) {
   int barCount = 0;
   if (g_config.show_cpu)
     barCount++;
@@ -958,6 +999,14 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   CGFloat percentW = g_config.show_percent ? (fontSize * 3.5) : 0.0;
   CGFloat sectionW = labelW + barW + percentW;
 
+  // Split CPU bar: about twice as wide, and taller than the plain bars so
+  // the per-core columns have some vertical resolution.
+  BOOL splitCores = g_config.show_cpu && g_config.show_cpu_cores &&
+                    cores != NULL && coreCount > 0;
+  CGFloat cpuBarW = splitCores ? barW * 2 : barW;
+  CGFloat cpuBarH = splitCores ? MAX(barH, h - 6) : barH;
+  CGFloat cpuSectionW = labelW + cpuBarW + percentW;
+
   CGFloat textW = 0;
   NSString *wattStr = nil;
   NSDictionary *wattAttrs = nil;
@@ -974,7 +1023,8 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   }
 
   CGFloat totalW =
-      barCount * sectionW + (barCount > 0 ? (barCount - 1) * gap : 0) + 4;
+      barCount * sectionW + (barCount > 0 ? (barCount - 1) * gap : 0) + 4 +
+      (cpuSectionW - sectionW) * (g_config.show_cpu ? 1 : 0);
   if (g_config.show_power) {
     if (barCount > 0)
       totalW += gap; // Add gap if there are other bars
@@ -988,20 +1038,23 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   CGFloat x = 2;
 
   if (g_config.show_cpu) {
-    drawHBar(@"C", cpu, cpuColor(), x, barY, barW, barH, g_config.show_percent);
-    x += sectionW + gap;
+    drawHBar(@"C", cpu, cpuColor(), x, (h - cpuBarH) / 2.0, cpuBarW, cpuBarH,
+             g_config.show_percent, cores, splitCores ? coreCount : 0);
+    x += cpuSectionW + gap;
   }
   if (g_config.show_gpu) {
-    drawHBar(@"G", gpu, gpuColor(), x, barY, barW, barH, g_config.show_percent);
+    drawHBar(@"G", gpu, gpuColor(), x, barY, barW, barH, g_config.show_percent,
+             NULL, 0);
     x += sectionW + gap;
   }
   if (g_config.show_ane) {
-    drawHBar(@"A", ane, aneColor(), x, barY, barW, barH, g_config.show_percent);
+    drawHBar(@"A", ane, aneColor(), x, barY, barW, barH, g_config.show_percent,
+             NULL, 0);
     x += sectionW + gap;
   }
   if (g_config.show_memory) {
     drawHBar(@"M", memPct, memColor(), x, barY, barW, barH,
-             g_config.show_percent);
+             g_config.show_percent, NULL, 0);
     x += sectionW + gap;
   }
 
@@ -1121,7 +1174,7 @@ static void persistConfig(void) {
             g_config.sparkline_width, g_config.sparkline_height,
             g_config.show_cpu, g_config.show_gpu, g_config.show_ane,
             g_config.show_memory, g_config.show_power, g_config.show_percent,
-            g_config.show_effective,
+            g_config.show_effective, g_config.show_cpu_cores,
             g_config.font_size, g_config.power_font_size,
             g_config.system_colors, g_config.cpu_color,
             g_config.gpu_color, g_config.ane_color, g_config.mem_color,
@@ -1446,8 +1499,12 @@ void cleanupMenuBar(void) {
     pushHistory(memHistory, memPct);
 
     self.statusItem.button.image =
-        drawStatusBarImage(cpuShown, gpuShown,
-                           metrics.ane_percent, memPct, metrics.total_watts);
+        drawStatusBarImage(cpuShown, gpuShown, metrics.ane_percent, memPct,
+                           metrics.total_watts,
+                           g_config.show_effective
+                               ? metrics.core_effective_percent
+                               : metrics.core_percent,
+                           metrics.core_count);
 
     // Clear title as it is now drawn in image
     self.statusItem.button.title = @"";

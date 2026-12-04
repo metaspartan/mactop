@@ -57,3 +57,28 @@ func TestEffectiveCPUUsage(t *testing.T) {
 		t.Fatalf("without core data effectiveCPUUsage = %v, want 42", got)
 	}
 }
+
+func TestEffectiveCoreUsages(t *testing.T) {
+	sysInfo := SystemInfo{ECoreCount: 1, PCoreCount: 2}
+	c := CPUMetrics{
+		CoreUsages:      []float64{80, 100, 40},
+		EClusterFreqMHz: 1000, EClusterMaxMHz: 2000,
+		PClusterFreqMHz: 3000, PClusterMaxMHz: 4000,
+	}
+	got := effectiveCoreUsages(c, sysInfo)
+	want := []float64{40, 75, 30}
+	if len(got) != len(want) {
+		t.Fatalf("effectiveCoreUsages returned %d cores, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if math.Abs(got[i]-want[i]) > 1e-9 {
+			t.Errorf("core %d: got %v, want %v", i, got[i], want[i])
+		}
+	}
+	if avg := effectiveCPUUsage(c, sysInfo); math.Abs(avg-(40+75+30)/3.0) > 1e-9 {
+		t.Errorf("effectiveCPUUsage = %v, want the mean of the per-core values", avg)
+	}
+	if effectiveCoreUsages(CPUMetrics{}, sysInfo) != nil {
+		t.Error("no per-core data should yield nil")
+	}
+}

@@ -54,6 +54,7 @@ type MenuBarConfig struct {
 	ShowMemory      *bool  `json:"show_memory,omitempty"`       // Show Memory bar in status bar (default: true)
 	ShowPower       *bool  `json:"show_power,omitempty"`        // Show power watts text (default: true)
 	ShowPercent     *bool  `json:"show_percent,omitempty"`      // Show percentage text next to bars (default: false)
+	ShowCPUCores    *bool  `json:"show_cpu_cores,omitempty"`    // Split the CPU bar into one bottom-up column per core, about twice as wide (default: false)
 	ShowEffective   *bool  `json:"show_effective,omitempty"`    // CPU and GPU bars, percentages and history show frequency-adjusted (effective) usage instead of plain usage (default: false)
 	FontSize        int    `json:"font_size,omitempty"`         // Font size for status bars (px, default: 10)
 	PowerFontSize   int    `json:"power_font_size,omitempty"`   // Font size for power watts (px, default: 11)
@@ -144,6 +145,9 @@ func loadMenuBarConfig() MenuBarConfig {
 	}
 	if m.ShowEffective != nil {
 		cfg.ShowEffective = m.ShowEffective
+	}
+	if m.ShowCPUCores != nil {
+		cfg.ShowCPUCores = m.ShowCPUCores
 	}
 	if m.CPUColor != "" {
 		cfg.CPUColor = m.CPUColor

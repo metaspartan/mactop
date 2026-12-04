@@ -375,20 +375,29 @@ func clusterFreqRatio(freqMHz, maxFreqMHz int) float64 {
 // frequency, then averaged over all cores. Plain usage says 100% for a core
 // that is busy at a third of its top frequency; this says about 33%.
 func effectiveCPUUsage(c CPUMetrics, sysInfo SystemInfo) float64 {
-	n := len(c.CoreUsages)
-	if n == 0 {
+	cores := effectiveCoreUsages(c, sysInfo)
+	if len(cores) == 0 {
 		return c.AvgUsage
+	}
+	return averageCPUUsage(cores)
+}
+
+// effectiveCoreUsages is the per-core form of effectiveCPUUsage: every
+// core's busy share scaled by its cluster's current/top frequency.
+func effectiveCoreUsages(c CPUMetrics, sysInfo SystemInfo) []float64 {
+	if len(c.CoreUsages) == 0 {
+		return nil
 	}
 	ratios := map[string]float64{
 		"e": clusterFreqRatio(c.EClusterFreqMHz, c.EClusterMaxMHz),
 		"p": clusterFreqRatio(c.PClusterFreqMHz, c.PClusterMaxMHz),
 		"s": clusterFreqRatio(c.SClusterFreqMHz, c.SClusterMaxMHz),
 	}
-	total := 0.0
+	out := make([]float64, len(c.CoreUsages))
 	for i, usage := range c.CoreUsages {
-		total += usage * ratios[coreTypeForIndex(i, sysInfo)]
+		out[i] = usage * ratios[coreTypeForIndex(i, sysInfo)]
 	}
-	return total / float64(n)
+	return out
 }
 
 func coreTypeForIndex(index int, sysInfo SystemInfo) string {

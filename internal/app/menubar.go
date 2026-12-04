@@ -11,6 +11,9 @@ typedef struct {
     double gpu_percent;
     double cpu_effective_percent;
     double gpu_effective_percent;
+    int core_count;
+    double core_percent[64];
+    double core_effective_percent[64];
     double ane_percent;
     int gpu_freq_mhz;
     unsigned long long mem_used_bytes;
@@ -62,6 +65,7 @@ typedef struct {
     int show_power;
     int show_percent;
     int show_effective;
+    int show_cpu_cores;
     int font_size;
     int power_font_size;
     int system_colors;
@@ -105,6 +109,7 @@ type MenuBarMetricsPayload struct {
 	TFLOPs         float64        `json:"tflops"`
 	CPUPercent     float64        `json:"cpu_percent"`
 	CPUEffective   float64        `json:"cpu_effective"`
+	CoreEffective  []float64      `json:"core_effective"`
 	ThermalState   string         `json:"thermal_state"`
 	ThermalLevel   int            `json:"thermal_level"` // 0=nominal, 1=moderate, 2=heavy, 3=trapping, 4=sleeping
 	RDMAStatus     string         `json:"rdma_status"`
@@ -157,6 +162,7 @@ func applyMenuBarConfig() {
 	ccfg.show_power = boolToInt(mbCfg.ShowPower, 1)
 	ccfg.show_percent = boolToInt(mbCfg.ShowPercent, 0)
 	ccfg.show_effective = boolToInt(mbCfg.ShowEffective, 0)
+	ccfg.show_cpu_cores = boolToInt(mbCfg.ShowCPUCores, 0)
 	ccfg.font_size = C.int(mbCfg.FontSize)
 	ccfg.power_font_size = C.int(mbCfg.PowerFontSize)
 	ccfg.system_colors = boolToInt(mbCfg.SystemColors, 1)
@@ -177,7 +183,7 @@ func cBoolToPtr(v C.int) *bool {
 // GoSaveMenuBarConfig is called from ObjC when settings change
 //
 //export GoSaveMenuBarConfig
-func GoSaveMenuBarConfig(statusBarWidth, statusBarHeight, sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent, showEffective,
+func GoSaveMenuBarConfig(statusBarWidth, statusBarHeight, sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent, showEffective, showCPUCores,
 	fontSize, powerFontSize, systemColors C.int,
 	cpuHex, gpuHex, aneHex, memHex, labelHex *C.char) {
 	if currentConfig.MenuBar == nil {
@@ -204,6 +210,7 @@ func GoSaveMenuBarConfig(statusBarWidth, statusBarHeight, sparklineWidth, sparkl
 	m.ShowPower = cBoolToPtr(showPower)
 	m.ShowPercent = cBoolToPtr(showPercent)
 	m.ShowEffective = cBoolToPtr(showEffective)
+	m.ShowCPUCores = cBoolToPtr(showCPUCores)
 	m.SystemColors = cBoolToPtr(systemColors)
 
 	if fontSize > 0 {
@@ -302,6 +309,21 @@ func updateMenuBarFromPayload(p MenuBarMetricsPayload) {
 	cm.gpu_percent = C.double(p.GPUMetrics.ActivePercent)
 	cm.cpu_effective_percent = C.double(p.CPUEffective)
 	cm.gpu_effective_percent = C.double(p.GPUMetrics.EffectiveLoad)
+
+	// Per-core usage for the split CPU bar
+	coreCount := len(p.CPUMetrics.CoreUsages)
+	if coreCount > len(cm.core_percent) {
+		coreCount = len(cm.core_percent)
+	}
+	cm.core_count = C.int(coreCount)
+	for i := 0; i < coreCount; i++ {
+		cm.core_percent[i] = C.double(p.CPUMetrics.CoreUsages[i])
+		eff := p.CPUMetrics.CoreUsages[i]
+		if i < len(p.CoreEffective) {
+			eff = p.CoreEffective[i]
+		}
+		cm.core_effective_percent[i] = C.double(eff)
+	}
 
 	// Power-based when available, AMC bandwidth-based fallback otherwise
 	// (same logic as the TUI gauge).
@@ -452,6 +474,7 @@ func pushMenuBarMetricsToWorker(sm SocMetrics, cpuMetrics CPUMetrics, gpuMetrics
 		TFLOPs:         maxFP32TFLOPs,
 		CPUPercent:     cpuPercent,
 		CPUEffective:   effectiveCPUUsage(cpuMetrics, sysInfo),
+		CoreEffective:  effectiveCoreUsages(cpuMetrics, sysInfo),
 		ThermalState:   thermalState,
 		ThermalLevel:   int(getThermalStateLevel()),
 		RDMAStatus:     rdmaStatus,
