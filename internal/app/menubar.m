@@ -2215,7 +2215,11 @@ void cleanupMenuBar(void) {
     [v setTwoToneLabel:localize(@"Menu_Power")
                  value:[NSString
                            stringWithFormat:@"%.2f W", metrics.gpu_watts]];
-    double activeTF = (metrics.gpu_percent / 100.0) * metrics.tflops_fp32;
+    // tflops_fp32 is the figure at the top GPU clock, so it has to be scaled by
+    // effective usage (busy share x current/top frequency). Plain usage would
+    // report 30% busy at an idle clock the same as 30% busy at full clock.
+    double activeTF =
+        (metrics.gpu_effective_percent / 100.0) * metrics.tflops_fp32;
     v = (MactopMetricView *)self.gpuTflopsItem.view;
     [v setTwoToneLabel:localize(@"Menu_TFLOPs")
                  value:[NSString stringWithFormat:@"%.2f / %.2f FP32", activeTF,
