@@ -7,6 +7,8 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/sysctl.h>
+#include <sys/time.h>
 
 
 // Metrics structure passed from Go
@@ -2083,6 +2085,54 @@ static NSUInteger panelCpuSparkCount(void) {
 }
 static MactopRow *g_panelHistoryHeader = nil;
 static MactopBrandingView *g_panelBrand = nil;
+static NSTextField *g_panelUptime = nil;
+
+// Time since boot in seconds, sleep included, as the TUI reports it; 0 when
+// unknown.
+static long systemUptimeSeconds(void) {
+  struct timeval boot;
+  size_t size = sizeof(boot);
+  if (sysctlbyname("kern.boottime", &boot, &size, NULL, 0) != 0)
+    return 0;
+  struct timeval now;
+  gettimeofday(&now, NULL);
+  return now.tv_sec > boot.tv_sec ? (long)(now.tv_sec - boot.tv_sec) : 0;
+}
+
+// To the minute: the header is redrawn with every sample, and seconds
+// ticking there would only pull the eye.
+static NSString *panelUptimeValue(long seconds) {
+  long days = seconds / 86400;
+  long hours = (seconds / 3600) % 24;
+  long minutes = (seconds / 60) % 60;
+  if (days > 0)
+    return [NSString stringWithFormat:@"%ldd %ldh %ldm", days, hours, minutes];
+  if (hours > 0)
+    return [NSString stringWithFormat:@"%ldh %ldm", hours, minutes];
+  return [NSString stringWithFormat:@"%ldm", minutes];
+}
+
+static NSAttributedString *panelUptimeText(long seconds) {
+  NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+  style.alignment = NSTextAlignmentRight;
+  NSMutableAttributedString *text = [[NSMutableAttributedString alloc]
+      initWithString:[NSString stringWithFormat:@"%@  ",
+                                                chartTitle(@"Info_Uptime")]
+          attributes:@{
+            NSFontAttributeName : headerFont(),
+            NSForegroundColorAttributeName : labelDimColor(),
+            NSParagraphStyleAttributeName : style
+          }];
+  [text appendAttributedString:
+            [[NSAttributedString alloc]
+                initWithString:panelUptimeValue(seconds)
+                    attributes:@{
+                      NSFontAttributeName : headerFont(),
+                      NSForegroundColorAttributeName : headerColor(),
+                      NSParagraphStyleAttributeName : style
+                    }]];
+  return text;
+}
 static NSBox *g_panelSepTop = nil;
 static NSBox *g_panelSepBottom = nil;
 static NSMutableArray<NSView *> *g_panelActions = nil;
@@ -2281,10 +2331,18 @@ static void layoutPanel(void) {
   CGFloat y = totalH - kPanelPad - kPanelHeaderH;
   CGFloat brandW = 84;
   [g_panelBrand setFrameOrigin:NSMakePoint(kPanelPad, y)];
+  // Uptime sits at the right end of the header, in a slot as wide as the
+  // longest value it can show, so the model name beside it never shifts.
+  CGFloat uptimeW =
+      ceil([panelUptimeText(999L * 86400 + 23 * 3600 + 59 * 60) size].width) +
+      4;
+  CGFloat headerY = y + (kPanelHeaderH - kPanelRowH) / 2.0;
+  g_panelUptime.frame =
+      NSMakeRect(kPanelPad + contentW - kPanelRowInset - uptimeW, headerY,
+                 uptimeW, kPanelRowH);
   MactopLabelView *model = (MactopLabelView *)g_delegate.modelItem.view;
-  [model setRowWidth:contentW - brandW];
-  [model setFrameOrigin:NSMakePoint(kPanelPad + brandW,
-                                    y + (kPanelHeaderH - kPanelRowH) / 2.0)];
+  [model setRowWidth:contentW - brandW - uptimeW];
+  [model setFrameOrigin:NSMakePoint(kPanelPad + brandW, headerY)];
   y -= 5;
   g_panelSepTop.frame =
       NSMakeRect(kPanelPad + kPanelRowInset, y, contentW - 2 * kPanelRowInset, 1);
@@ -2692,6 +2750,9 @@ static void buildMenu(void) {
         [[MactopBrandingView alloc] initWithFrame:NSMakeRect(0, 0, 84, 24)];
     [background addSubview:g_panelBrand];
     [background addSubview:g_delegate.modelItem.view];
+    g_panelUptime = [NSTextField labelWithString:@""];
+    g_panelUptime.lineBreakMode = NSLineBreakByClipping;
+    [background addSubview:g_panelUptime];
     g_panelSepTop = [[NSBox alloc] initWithFrame:NSZeroRect];
     g_panelSepTop.boxType = NSBoxSeparator;
     [background addSubview:g_panelSepTop];
@@ -2928,6 +2989,8 @@ void cleanupMenuBar(void) {
     [coreStr appendFormat:@" + %dGPU", metrics.gpu_core_count];
     mv.label.stringValue = [NSString
         stringWithFormat:@"%s  (%@)", metrics.model_name, coreStr];
+    g_panelUptime.attributedStringValue =
+        panelUptimeText(systemUptimeSeconds());
 
     MactopMetricView *v = (MactopMetricView *)self.cpuUsageItem.view;
     [v setTwoToneLabel:localize(@"Menu_Usage")
