@@ -545,8 +545,10 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong, nonatomic) MactopRow *memSwapItem;
 @property(strong, nonatomic) MactopRow *dramBwItem;
 @property(strong, nonatomic) MactopRow *netItem;
+@property(strong, nonatomic) MactopRow *netOutItem;
 @property(strong, nonatomic) MactopRow *rdmaItem;
 @property(strong, nonatomic) MactopRow *diskItem;
+@property(strong, nonatomic) MactopRow *diskWriteItem;
 @property(strong, nonatomic) MactopRow *powerTotalItem;
 @property(strong, nonatomic) MactopRow *powerPackageItem;
 @property(strong, nonatomic) MactopRow *powerCpuItem;
@@ -1692,6 +1694,14 @@ static NSImage *drawDiskChart(void) {
       kChartThroughput);
 }
 
+// The arrows tie the rows to the two readouts of the network graph.
+static NSString *netDownLabel(void) {
+  return [NSString stringWithFormat:@"\u2193 %@", localize(@"Menu_Download")];
+}
+static NSString *netUpLabel(void) {
+  return [NSString stringWithFormat:@"\u2191 %@", localize(@"Menu_Upload")];
+}
+
 static void persistConfig(void) {
   dispatch_async(
       dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
@@ -2080,11 +2090,13 @@ static void buildMenu(void) {
     g_delegate.dramBwItem = makeMetricItem(localize(@"Menu_DRAMBW"), dash);
 
     MactopRow *netHeader = makeHeaderItem(localize(@"Menu_NETWORK"));
-    g_delegate.netItem = makeMetricItem(localize(@"Menu_Network"), dash);
+    g_delegate.netItem = makeMetricItem(netDownLabel(), dash);
+    g_delegate.netOutItem = makeMetricItem(netUpLabel(), dash);
     g_delegate.rdmaItem = makeMetricItem(localize(@"Menu_RDMA"), dash);
 
     MactopRow *diskHeader = makeHeaderItem(localize(@"Menu_DISK"));
-    g_delegate.diskItem = makeMetricItem(localize(@"Menu_Disk"), dash);
+    g_delegate.diskItem = makeMetricItem(localize(@"Menu_Read"), dash);
+    g_delegate.diskWriteItem = makeMetricItem(localize(@"Menu_Write"), dash);
 
     MactopRow *powerHeader = makeHeaderItem(localize(@"Menu_POWER"));
     g_delegate.powerTotalItem = makeMetricItem(localize(@"Menu_Total"), dash);
@@ -2151,7 +2163,7 @@ static void buildMenu(void) {
           memHeader, g_delegate.memUsageItem, g_delegate.memSwapItem,
           g_delegate.dramBwItem
         ],
-        @[ diskHeader, g_delegate.diskItem ]
+        @[ diskHeader, g_delegate.diskItem, g_delegate.diskWriteItem ]
       ],
       @[
         @[
@@ -2160,7 +2172,10 @@ static void buildMenu(void) {
           g_delegate.powerAneItem, g_delegate.powerDramItem,
           g_delegate.thermalItem
         ],
-        @[ netHeader, g_delegate.netItem, g_delegate.rdmaItem ]
+        @[
+          netHeader, g_delegate.netItem, g_delegate.netOutItem,
+          g_delegate.rdmaItem
+        ]
       ]
     ];
     g_panelSparks = @[
@@ -2501,29 +2516,25 @@ void cleanupMenuBar(void) {
                            stringWithFormat:@"%.1f GB/s",
                                             metrics.dram_bw_combined_gbs]];
 
+    // One direction per row: two rates of changing width in one right-aligned
+    // value made each push the other around on every update.
     v = (MactopMetricView *)self.netItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Network")
-                 value:[NSString
-                           stringWithFormat:@"↓ %@  ↑ %@",
-                                            formatThroughput(
-                                                metrics.net_in_bytes_per_sec),
-                                            formatThroughput(
-                                                metrics
-                                                    .net_out_bytes_per_sec)]];
+    [v setTwoToneLabel:netDownLabel()
+                 value:formatThroughput(metrics.net_in_bytes_per_sec)];
+    v = (MactopMetricView *)self.netOutItem.view;
+    [v setTwoToneLabel:netUpLabel()
+                 value:formatThroughput(metrics.net_out_bytes_per_sec)];
     v = (MactopMetricView *)self.rdmaItem.view;
     [v setTwoToneLabel:localize(@"Menu_RDMA")
                  value:[NSString stringWithUTF8String:metrics.rdma_status]];
 
     v = (MactopMetricView *)self.diskItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Disk")
-                 value:[NSString
-                           stringWithFormat:localize(@"Menu_DiskRate"),
-                                            formatThroughput(
-                                                metrics.disk_read_kb_per_sec *
-                                                1024.0),
-                                            formatThroughput(
-                                                metrics.disk_write_kb_per_sec *
-                                                1024.0)]];
+    [v setTwoToneLabel:localize(@"Menu_Read")
+                 value:formatThroughput(metrics.disk_read_kb_per_sec * 1024.0)];
+    v = (MactopMetricView *)self.diskWriteItem.view;
+    [v setTwoToneLabel:localize(@"Menu_Write")
+                 value:formatThroughput(metrics.disk_write_kb_per_sec *
+                                        1024.0)];
 
     v = (MactopMetricView *)self.powerTotalItem.view;
     [v setTwoToneLabel:localize(@"Menu_Total")
