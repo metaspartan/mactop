@@ -796,12 +796,11 @@ static CFDictionaryRef copyPMPChannels(void) {
 // numeric bins ("12GB/s", "2W", "0.250W"). See binWeightedAverage.
 #define PMP_MAX_BINS 64
 
-static double stateBinAverage(CFDictionaryRef item, bool skipLowest) {
+static int32_t readStateBins(CFDictionaryRef item, double *bins,
+                             int64_t *residency) {
   int32_t n = IOReportStateGetCount(item);
   if (n > PMP_MAX_BINS)
     n = PMP_MAX_BINS;
-  double bins[PMP_MAX_BINS];
-  int64_t residency[PMP_MAX_BINS];
   for (int32_t s = 0; s < n; s++) {
     char buf[32] = {0};
     CFStringRef name = IOReportStateGetNameForIndex(item, s);
@@ -810,7 +809,21 @@ static double stateBinAverage(CFDictionaryRef item, bool skipLowest) {
     bins[s] = atof(buf);
     residency[s] = IOReportStateGetResidency(item, s);
   }
+  return n;
+}
+
+static double stateBinAverage(CFDictionaryRef item, bool skipLowest) {
+  double bins[PMP_MAX_BINS];
+  int64_t residency[PMP_MAX_BINS];
+  int32_t n = readStateBins(item, bins, residency);
   return binWeightedAverage(bins, residency, n, skipLowest);
+}
+
+static double statePowerBinAverage(CFDictionaryRef item) {
+  double bins[PMP_MAX_BINS];
+  int64_t residency[PMP_MAX_BINS];
+  int32_t n = readStateBins(item, bins, residency);
+  return powerBinCentreAverage(bins, residency, n);
 }
 
 static const double kMaxPlausiblePowerWatts = 1000.0;
@@ -3670,7 +3683,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
       }
       if (isPmpCpuPowerChannel(sub, chn) && IOReportStateGetCount(item) > 1) {
         pmpKeyedMaxRecord(pmpCpu, &pmpCpuCount, grp, chn,
-                          stateBinAverage(item, true), 0);
+                          statePowerBinAverage(item), 0);
       }
       if (strcmp(sub, "DRAM BW") == 0) {
         int64_t val = IOReportSimpleGetIntegerValue(item, 0);

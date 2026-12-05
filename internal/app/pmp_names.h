@@ -147,6 +147,24 @@ static inline double binWeightedAverage(const double *bins,
   return total > 0 ? weighted / (double)total : 0;
 }
 
+// CPU power histograms ("2W", "4W", ... and "0.250W", ...) appear to label each
+// bin with its upper edge: on an M5 Pro, reading a bin at the centre between
+// its label and the one below came closer on average to the CLPC CPU energy
+// counter (as read by macmon) than reading it at its label, which read high.
+// The lowest bin still reads 0, as in binWeightedAverage.
+static inline double powerBinCentreAverage(const double *bins,
+                                           const int64_t *residency, int n) {
+  int64_t total = 0;
+  double weighted = 0;
+  for (int i = 0; i < n; i++) {
+    total += residency[i];
+    if (i == 0)
+      continue;
+    weighted += (bins[i - 1] + bins[i]) / 2 * (double)residency[i];
+  }
+  return total > 0 ? weighted / (double)total : 0;
+}
+
 // Per-sample table that keeps the max value per distinct group/channel, so a
 // channel merged into the subscription twice is counted once, while distinct
 // channels (one per die and link on Ultra) still sum.
