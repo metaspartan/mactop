@@ -1408,15 +1408,15 @@ func updateCPUGaugeTitles(totalUsage float64, cpuMetrics CPUMetrics) {
 func updatePowerChartText(cpuMetrics CPUMetrics, thermalStr string) {
 	PowerChart.Title = i18n.T("TUI_PowerUsage")
 
-	// When the ANE energy counter is dead (macOS 27+), a wattage reading
-	// would always be a meaningless 0.00 W — show fabric bandwidth instead,
-	// matching the ANE gauge.
+	// When the ANE energy counter is dead (macOS 27+), wattage is unavailable.
+	// Keep this power-only chart in watts instead of mixing in bandwidth units;
+	// the ANE gauge and history charts still expose the bandwidth fallback.
 	bwMode := aneBWLabelMode(cpuMetrics)
 
 	if isCompactLayout() {
 		aneStr := fmt.Sprintf("%.1fW", cpuMetrics.ANEW)
 		if bwMode {
-			aneStr = fmt.Sprintf("%.1fGB/s", cpuMetrics.ANEBW)
+			aneStr = "N/A"
 		}
 		PowerChart.Title = i18n.T("Metrics_PowerChartTitleCompact")
 		PowerChart.Text = fmt.Sprintf(i18n.T("Metrics_PowerChartTextCompact"),
@@ -1430,7 +1430,7 @@ func updatePowerChartText(cpuMetrics CPUMetrics, thermalStr string) {
 	} else {
 		aneStr := fmt.Sprintf("%.2f W", cpuMetrics.ANEW)
 		if bwMode {
-			aneStr = fmt.Sprintf("%.2f GB/s", cpuMetrics.ANEBW)
+			aneStr = "N/A"
 		}
 		uptimeSeconds, _ := GetNativeUptime()
 		uptimeStr := formatTime(float64(uptimeSeconds))
