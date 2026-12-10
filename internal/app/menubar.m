@@ -117,16 +117,12 @@ static void pushHistory(double *buf, double val) {
 }
 
 // Forward declarations
-static NSFont *metricFont(void);
-static NSFont *headerFont(void);
-static NSColor *labelDimColor(void);
-static NSColor *valueColor(void);
-static NSColor *headerColor(void);
-static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
-                                   double memPct, double watts);
+static NSAttributedString *metricTitle(NSString *label, NSString *value);
+static void setMetricItem(NSMenuItem *item, NSString *label, NSString *value);
+static NSAttributedString *buildStatusTitle(double cpu, double gpu, double ane,
+                                            double memPct, double watts);
 static NSImage *drawSparklineChart(double *history, int count, NSColor *color,
-                                   NSString *label, double currentVal,
-                                   NSString *valOverride);
+                                   NSString *label);
 static NSString *formatThroughput(double bps);
 static void buildMenu(void);
 static void persistConfig(void);
@@ -192,139 +188,15 @@ static NSColor *menuBarLabelColor(void) {
   return c ?: [NSColor labelColor];
 }
 
-static NSColor *labelDimColor(void) {
-  // Dimmed variant of the configured label color (or system secondaryLabelColor
-  // when no override is set, to preserve the default appearance).
-  if (g_config.label_color[0] == '\0')
-    return [NSColor secondaryLabelColor];
-  return [menuBarLabelColor() colorWithAlphaComponent:0.7];
-}
-static NSColor *valueColor(void) { return menuBarLabelColor(); }
-static NSColor *headerColor(void) { return menuBarLabelColor(); }
-
 // ---- Settings Window Controller & Delegate Forward Declarations ----
 
 @class SettingsWindowController;
 @class MactopMenuBarDelegate;
 
+static SettingsWindowController *g_settingsWindow = nil;
+static MactopMenuBarDelegate *g_delegate = nil;
+
 // ---- Views ----
-
-@interface MactopLabelView : NSView
-@property(strong, nonatomic) NSTextField *label;
-- (void)refreshColors;
-@end
-@implementation MactopLabelView
-- (instancetype)initWithText:(NSString *)text
-                        font:(NSFont *)font
-                       color:(NSColor *)color {
-  CGFloat chartW = (CGFloat)g_config.sparkline_width;
-  CGFloat width = chartW + 16;
-  CGFloat height = 24;
-  self = [super initWithFrame:NSMakeRect(0, 0, width, height)];
-  if (self) {
-    _label = [NSTextField labelWithString:text];
-    _label.font = font;
-    _label.textColor = color;
-    _label.frame = NSMakeRect(8, 0, width - 16, height);
-    _label.drawsBackground = NO;
-    _label.bordered = NO;
-    _label.editable = NO;
-    _label.selectable = NO;
-    [self addSubview:_label];
-    self.autoresizingMask = NSViewNotSizable;
-  }
-  return self;
-}
-- (void)refreshColors {
-  _label.textColor = headerColor();
-}
-@end
-
-@interface MactopMetricView : NSView
-@property(strong, nonatomic) NSTextField *labelField;
-@property(strong, nonatomic) NSTextField *valueField;
-- (void)refreshColors;
-@end
-@implementation MactopMetricView
-- (instancetype)initWithLabel:(NSString *)lbl value:(NSString *)val {
-  CGFloat chartW = (CGFloat)g_config.sparkline_width;
-  CGFloat width = chartW + 16;
-  CGFloat height = 24;
-  self = [super initWithFrame:NSMakeRect(0, 0, width, height)];
-  if (self) {
-    CGFloat halfW = (width - 16) / 2.0;
-    _labelField =
-        [[NSTextField alloc] initWithFrame:NSMakeRect(8, 0, halfW, height)];
-    _labelField.drawsBackground = NO;
-    _labelField.bordered = NO;
-    _labelField.editable = NO;
-    _labelField.selectable = NO;
-    _labelField.font = metricFont();
-    _labelField.textColor = labelDimColor();
-    _labelField.alignment = NSTextAlignmentLeft;
-
-    _valueField = [[NSTextField alloc]
-        initWithFrame:NSMakeRect(8 + halfW, 0, halfW, height)];
-    _valueField.drawsBackground = NO;
-    _valueField.bordered = NO;
-    _valueField.editable = NO;
-    _valueField.selectable = NO;
-    _valueField.font = metricFont();
-    _valueField.textColor = valueColor();
-    _valueField.alignment = NSTextAlignmentRight;
-
-    [self addSubview:_labelField];
-    [self addSubview:_valueField];
-    self.autoresizingMask = NSViewNotSizable;
-
-    [self setTwoToneLabel:lbl value:val];
-  }
-  return self;
-}
-- (void)setTwoToneLabel:(NSString *)lbl value:(NSString *)val {
-  _labelField.stringValue = lbl;
-  _valueField.stringValue = val;
-}
-- (void)refreshColors {
-  _labelField.textColor = labelDimColor();
-  _valueField.textColor = valueColor();
-}
-@end
-
-@interface MactopBrandingView : NSView
-@property(strong, nonatomic) NSTextField *field;
-- (void)refreshColors;
-@end
-@implementation MactopBrandingView
-- (instancetype)initWithFrame:(NSRect)frame {
-  self = [super initWithFrame:frame];
-  if (self) {
-    _field = [[NSTextField alloc] initWithFrame:frame];
-    _field.drawsBackground = NO;
-    _field.bordered = NO;
-    _field.editable = NO;
-    _field.selectable = NO;
-    _field.alignment = NSTextAlignmentCenter;
-    [self addSubview:_field];
-    self.autoresizingMask = NSViewNotSizable;
-    [self refreshColors];
-  }
-  return self;
-}
-- (void)refreshColors {
-  NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
-  style.alignment = NSTextAlignmentCenter;
-  NSAttributedString *as = [[NSAttributedString alloc]
-      initWithString:@"mactop"
-          attributes:@{
-            NSFontAttributeName :
-                [NSFont systemFontOfSize:14 weight:NSFontWeightHeavy],
-            NSForegroundColorAttributeName : menuBarLabelColor(),
-            NSParagraphStyleAttributeName : style
-          }];
-  _field.attributedStringValue = as;
-}
-@end
 
 @interface MactopImageView : NSView
 @property(strong, nonatomic) NSImageView *imageView;
@@ -353,7 +225,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 
 // ---- Delegate Interface ----
 
-@interface MactopMenuBarDelegate : NSObject <NSApplicationDelegate>
+@interface MactopMenuBarDelegate : NSObject <NSApplicationDelegate, NSMenuDelegate>
 @property(strong, nonatomic) NSStatusItem *statusItem;
 @property(strong, nonatomic) NSMenu *statusMenu;
 @property(strong, nonatomic) NSMenuItem *modelItem;
@@ -393,6 +265,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 - (void)performMetricUpdate:(NSValue *)val;
 - (void)openSettings:(id)sender;
 - (void)statusBarClicked:(id)sender;
+- (void)menuWillOpen:(NSMenu *)menu;
 @end
 
 // ---- Settings Window Controller ----
@@ -428,21 +301,24 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   NSWindow *window = [[NSWindow alloc]
       initWithContentRect:frame
                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
-                          NSWindowStyleMaskMiniaturizable
+                          NSWindowStyleMaskMiniaturizable |
+                          NSWindowStyleMaskFullSizeContentView
                   backing:NSBackingStoreBuffered
                     defer:NO];
   window.title = localize(@"Menu_SettingsTitle");
+  window.titlebarAppearsTransparent = YES;
   [window center];
 
-  // "Liquid Glass" effect
   NSVisualEffectView *effectView =
       [[NSVisualEffectView alloc] initWithFrame:frame];
   effectView.blendingMode = NSVisualEffectBlendingModeBehindWindow;
   effectView.material = NSVisualEffectMaterialHUDWindow;
   effectView.state = NSVisualEffectStateActive;
+  effectView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
   window.contentView = effectView;
   window.opaque = NO;
   window.backgroundColor = [NSColor clearColor];
+  window.movableByWindowBackground = YES;
 
   self = [super initWithWindow:window];
   if (self) {
@@ -455,7 +331,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   // Anchor content to top of contentView with consistent padding so the layout
   // adapts when the window height changes.
   CGFloat x = 20, lw = 200, lh = 20;
-  CGFloat y = view.frame.size.height - 30 - lh;
+  CGFloat y = view.frame.size.height - 38 - lh;
 
   // Toggles
   _cpuCheck = [NSButton checkboxWithTitle:localize(@"Menu_ShowCPUBar")
@@ -713,14 +589,6 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
   _powerFontLabel.stringValue =
       [NSString stringWithFormat:@"%d", g_config.power_font_size];
 
-  // Force button font update immediately
-  MactopMenuBarDelegate *delegate = (MactopMenuBarDelegate *)[NSApp delegate];
-  if (delegate && delegate.statusItem) {
-    delegate.statusItem.button.font = [NSFont
-        monospacedDigitSystemFontOfSize:(CGFloat)g_config.power_font_size
-                                 weight:NSFontWeightMedium];
-  }
-
   persistConfig();
 }
 
@@ -746,36 +614,65 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 
 @end
 
-static SettingsWindowController *g_settingsWindow = nil;
+// ---- Typography & native item helpers ----
 
-static MactopMenuBarDelegate *g_delegate = nil;
-
-// ---- Typography ----
-static NSFont *metricFont(void) {
-  return [NSFont monospacedDigitSystemFontOfSize:15 weight:NSFontWeightMedium];
+static NSAttributedString *metricTitle(NSString *label, NSString *value) {
+  NSColor *override = colorFromHex(g_config.label_color);
+  NSFont *labelFont = [NSFont menuFontOfSize:0];
+  NSFont *valueFont =
+      [NSFont systemFontOfSize:labelFont.pointSize weight:NSFontWeightMedium];
+  NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+  CGFloat tabLocation = (CGFloat)(g_config.sparkline_width + 16) - 24;
+  NSTextTab *tab = [[NSTextTab alloc]
+      initWithTextAlignment:NSTextAlignmentRight
+                    location:tabLocation
+                     options:@{}];
+  [style setTabStops:@[tab]];
+  NSMutableDictionary *labelAttrs = [NSMutableDictionary dictionary];
+  labelAttrs[NSFontAttributeName] = labelFont;
+  labelAttrs[NSParagraphStyleAttributeName] = style;
+  if (override)
+    labelAttrs[NSForegroundColorAttributeName] = override;
+  NSMutableDictionary *valueAttrs = [NSMutableDictionary dictionary];
+  valueAttrs[NSFontAttributeName] = valueFont;
+  valueAttrs[NSParagraphStyleAttributeName] = style;
+  if (override)
+    valueAttrs[NSForegroundColorAttributeName] = override;
+  NSMutableAttributedString *attr = [[NSMutableAttributedString alloc] init];
+  [attr appendAttributedString:[[NSAttributedString alloc]
+      initWithString:[label stringByAppendingString:@"\t"]
+           attributes:labelAttrs]];
+  [attr appendAttributedString:[[NSAttributedString alloc] initWithString:value
+                                                               attributes:valueAttrs]];
+  return attr;
 }
-static NSFont *headerFont(void) {
-  return [NSFont systemFontOfSize:15 weight:NSFontWeightHeavy];
+
+static void setMetricItem(NSMenuItem *item, NSString *label, NSString *value) {
+  item.representedObject = @{@"label": label, @"value": value};
+  item.attributedTitle = metricTitle(label, value);
 }
 
 // Helpers
 static NSMenuItem *makeHeaderItem(NSString *title) {
+  if (@available(macOS 14, *)) {
+    return [NSMenuItem sectionHeaderWithTitle:title];
+  }
   NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@""
                                                 action:nil
                                          keyEquivalent:@""];
-  MactopLabelView *view = [[MactopLabelView alloc] initWithText:title
-                                                           font:headerFont()
-                                                          color:headerColor()];
-  item.view = view;
+  item.attributedTitle = [[NSAttributedString alloc]
+      initWithString:title
+          attributes:@{
+            NSFontAttributeName :
+                [NSFont systemFontOfSize:13 weight:NSFontWeightHeavy]
+          }];
   return item;
 }
 static NSMenuItem *makeMetricItem(NSString *label, NSString *value) {
   NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@""
                                                 action:nil
                                          keyEquivalent:@""];
-  MactopMetricView *view = [[MactopMetricView alloc] initWithLabel:label
-                                                             value:value];
-  item.view = view;
+  setMetricItem(item, label, value);
   return item;
 }
 static NSMenuItem *makeSparkItem(NSImage *img) {
@@ -790,173 +687,102 @@ static NSMenuItem *makeBrandingItem(void) {
   NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@""
                                                 action:nil
                                          keyEquivalent:@""];
-  CGFloat chartW = (CGFloat)g_config.sparkline_width;
-  CGFloat width = chartW + 16;
-  CGFloat height = 24;
-  MactopBrandingView *container =
-      [[MactopBrandingView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
-  item.view = container;
+  NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
+  style.alignment = NSTextAlignmentCenter;
+  item.attributedTitle = [[NSAttributedString alloc]
+      initWithString:@"mactop"
+          attributes:@{
+            NSFontAttributeName :
+                [NSFont systemFontOfSize:14 weight:NSFontWeightHeavy],
+            NSParagraphStyleAttributeName : style
+          }];
   return item;
 }
 
 // ---- Drawing ----
 
-static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
-                     CGFloat barY, CGFloat barW, CGFloat barH,
-                     int showPercent) {
+static NSImage *statusBarFillImage(double pct, NSColor *color) {
+  CGFloat fontSize =
+      (CGFloat)(g_config.font_size > 0 ? g_config.font_size : 10);
+  CGFloat barW = (CGFloat)g_config.status_bar_width;
+  CGFloat barH = fontSize + 2;
+  if (barH > 14)
+    barH = 14;
+  NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(barW, barH)];
+  [img lockFocus];
+  NSBezierPath *track =
+      [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0, 0, barW, barH)
+                                      xRadius:barH / 2
+                                      yRadius:barH / 2];
+  [[NSColor colorWithWhite:0.5 alpha:0.25] set];
+  [track fill];
   CGFloat fill = (pct / 100.0) * barW;
   if (fill < 1.0 && pct > 0)
     fill = 1.0;
-
-  // Use configured font size, Bold
-  CGFloat fontSize =
-      (CGFloat)(g_config.font_size > 0 ? g_config.font_size : 10);
-  NSFont *lf = [NSFont monospacedDigitSystemFontOfSize:fontSize
-                                                weight:NSFontWeightBold];
-  NSDictionary *la = @{
-    NSFontAttributeName : lf,
-    NSForegroundColorAttributeName : menuBarLabelColor()
-  };
-  NSSize ls = [label sizeWithAttributes:la];
-  CGFloat labelW = ls.width + 4;
-
-  CGFloat ly = barY + (barH - ls.height) / 2.0 - 1;
-
-  [label drawAtPoint:NSMakePoint(x, ly) withAttributes:la];
-
-  CGFloat bx = x + labelW;
-
-  [[NSColor colorWithWhite:0.5 alpha:0.2] set];
-  NSBezierPath *track =
-      [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, barY, barW, barH)
-                                      xRadius:2
-                                      yRadius:2];
-  [track fill];
-
   if (fill > 0) {
-    [color set];
     NSBezierPath *bar =
-        [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(bx, barY, fill, barH)
-                                        xRadius:2
-                                        yRadius:2];
+        [NSBezierPath bezierPathWithRoundedRect:NSMakeRect(0, 0, fill, barH)
+                                        xRadius:barH / 2
+                                        yRadius:barH / 2];
+    [color set];
     [bar fill];
   }
-
-  if (showPercent) {
-    NSFont *pf = [NSFont monospacedDigitSystemFontOfSize:fontSize
-                                                  weight:NSFontWeightRegular];
-    NSDictionary *pa = @{
-      NSFontAttributeName : pf,
-      NSForegroundColorAttributeName : menuBarLabelColor()
-    };
-    NSString *pStr = [NSString stringWithFormat:@"%.0f%%", pct];
-    CGFloat px = bx + barW + 4;
-    CGFloat py = barY + (barH - [pStr sizeWithAttributes:pa].height) / 2.0 - 1;
-    [pStr drawAtPoint:NSMakePoint(px, py) withAttributes:pa];
-  }
+  [img unlockFocus];
+  return img;
 }
 
-static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
-                                   double memPct, double watts) {
-  int barCount = 0;
-  if (g_config.show_cpu)
-    barCount++;
-  if (g_config.show_gpu)
-    barCount++;
-  if (g_config.show_ane)
-    barCount++;
-  if (g_config.show_memory)
-    barCount++;
-
-  // Font sizes
+static NSAttributedString *buildStatusTitle(double cpu, double gpu, double ane,
+                                            double memPct, double watts) {
   CGFloat fontSize =
       (CGFloat)(g_config.font_size > 0 ? g_config.font_size : 10);
   CGFloat powerFontSize =
       (CGFloat)(g_config.power_font_size > 0 ? g_config.power_font_size : 11);
-
-  // Calculate dimensions
-  CGFloat h =
-      (CGFloat)(g_config.status_bar_height > 0 ? g_config.status_bar_height
-                                               : 18);
-  // Ensure bounds accommodate largest font
-  if (h < fontSize + 4)
-    h = fontSize + 4;
-  if (h < powerFontSize + 4)
-    h = powerFontSize + 4;
-
-  CGFloat gap = 6;
-  CGFloat barH = h - 10; // Scale bar thickness with height
-  if (barH < 4)
-    barH = 4;
-  CGFloat barW = (CGFloat)g_config.status_bar_width;
-  CGFloat labelW = fontSize + 4;
-  CGFloat percentW = g_config.show_percent ? (fontSize * 3.5) : 0.0;
-  CGFloat sectionW = labelW + barW + percentW;
-
-  CGFloat textW = 0;
-  NSString *wattStr = nil;
-  NSDictionary *wattAttrs = nil;
-
-  if (g_config.show_power) {
-    wattStr = [NSString stringWithFormat:@" %.1fW ", watts];
-    NSFont *pf = [NSFont monospacedDigitSystemFontOfSize:powerFontSize
-                                                  weight:NSFontWeightMedium];
-    wattAttrs = @{
-      NSFontAttributeName : pf,
-      NSForegroundColorAttributeName : menuBarLabelColor()
-    };
-    textW = [wattStr sizeWithAttributes:wattAttrs].width;
-  }
-
-  CGFloat totalW =
-      barCount * sectionW + (barCount > 0 ? (barCount - 1) * gap : 0) + 4;
-  if (g_config.show_power) {
-    if (barCount > 0)
-      totalW += gap; // Add gap if there are other bars
-    totalW += textW;
-  }
-
-  NSImage *img = [[NSImage alloc] initWithSize:NSMakeSize(totalW, h)];
-  [img lockFocus];
-
-  CGFloat barY = (h - barH) / 2.0;
-  CGFloat x = 2;
-
-  if (g_config.show_cpu) {
-    drawHBar(@"C", cpu, cpuColor(), x, barY, barW, barH, g_config.show_percent);
-    x += sectionW + gap;
-  }
-  if (g_config.show_gpu) {
-    drawHBar(@"G", gpu, gpuColor(), x, barY, barW, barH, g_config.show_percent);
-    x += sectionW + gap;
-  }
-  if (g_config.show_ane) {
-    drawHBar(@"A", ane, aneColor(), x, barY, barW, barH, g_config.show_percent);
-    x += sectionW + gap;
-  }
-  if (g_config.show_memory) {
-    drawHBar(@"M", memPct, memColor(), x, barY, barW, barH,
-             g_config.show_percent);
-    x += sectionW + gap;
-  }
-
-  // Draw Wattage
-  if (g_config.show_power && wattStr) {
-    // Vertically center the text
-    NSSize textSize = [wattStr sizeWithAttributes:wattAttrs];
-    CGFloat ty = (h - textSize.height) / 2.0 - 1; // -1 optical adjustment
-    [wattStr drawAtPoint:NSMakePoint(x, ty) withAttributes:wattAttrs];
-  }
-
-  [img unlockFocus];
-  [img setTemplate:NO];
-  return img;
+  NSColor *override = colorFromHex(g_config.label_color);
+  NSFont *labelFont =
+      [NSFont monospacedDigitSystemFontOfSize:fontSize weight:NSFontWeightBold];
+  NSFont *pctFont = [NSFont monospacedDigitSystemFontOfSize:MAX(fontSize - 1, 8)
+                                                     weight:NSFontWeightRegular];
+  NSFont *wattFont =
+      [NSFont monospacedDigitSystemFontOfSize:powerFontSize
+                                        weight:NSFontWeightMedium];
+  NSMutableAttributedString *result = [[NSMutableAttributedString alloc] init];
+  void (^appendText)(NSString *, NSFont *) = ^(NSString *s, NSFont *f) {
+    NSMutableDictionary *attrs = [NSMutableDictionary dictionary];
+    attrs[NSFontAttributeName] = f;
+    if (override)
+      attrs[NSForegroundColorAttributeName] = override;
+    [result appendAttributedString:
+                   [[NSAttributedString alloc] initWithString:s
+                                                    attributes:attrs]];
+  };
+  void (^appendSection)(NSString *, double, NSColor *) =
+      ^(NSString *label, double pct, NSColor *barColor) {
+        appendText([label stringByAppendingString:@" "], labelFont);
+        NSTextAttachment *attachment = [[NSTextAttachment alloc] init];
+        attachment.image = statusBarFillImage(pct, barColor);
+        [result appendAttributedString:
+                       [NSAttributedString
+                           attributedStringWithAttachment:attachment]];
+        if (g_config.show_percent)
+          appendText([NSString stringWithFormat:@" %.0f%%", pct], pctFont);
+        appendText(@"  ", labelFont);
+      };
+  if (g_config.show_cpu)
+    appendSection(@"C", cpu, cpuColor());
+  if (g_config.show_gpu)
+    appendSection(@"G", gpu, gpuColor());
+  if (g_config.show_ane)
+    appendSection(@"A", ane, aneColor());
+  if (g_config.show_memory)
+    appendSection(@"M", memPct, memColor());
+  if (g_config.show_power)
+    appendText([NSString stringWithFormat:@"%.1fW", watts], wattFont);
+  return result;
 }
 
 // Sparkline helper
 static NSImage *drawSparklineChart(double *history, int count, NSColor *color,
-                                   NSString *label, double currentVal,
-                                   NSString *valOverride) {
+                                   NSString *label) {
   // Same implementation
   CGFloat w = (CGFloat)g_config.sparkline_width;
   CGFloat h = (CGFloat)g_config.sparkline_height;
@@ -1011,17 +837,6 @@ static NSImage *drawSparklineChart(double *history, int count, NSColor *color,
   };
   [label drawAtPoint:NSMakePoint(padL + 2, h - padT + 2)
       withAttributes:labelAttrs];
-  NSString *valStr =
-      valOverride ?: [NSString stringWithFormat:@"%.1f%%", currentVal];
-  NSFont *valFont = [NSFont monospacedDigitSystemFontOfSize:15
-                                                     weight:NSFontWeightBold];
-  NSDictionary *valAttrs = @{
-    NSFontAttributeName : valFont,
-    NSForegroundColorAttributeName : menuBarLabelColor()
-  };
-  NSSize valSize = [valStr sizeWithAttributes:valAttrs];
-  [valStr drawAtPoint:NSMakePoint(w - padR - valSize.width - 2, h - padT + 2)
-       withAttributes:valAttrs];
   [img unlockFocus];
   [img setTemplate:NO];
   return img;
@@ -1051,17 +866,14 @@ static void persistConfig(void) {
       });
 }
 
-// refreshAllMenuColors walks the dropdown menu and re-applies textColors to
-// any item.view that supports it. Required because NSTextField.textColor is
-// cached at view creation, so existing items don't pick up label color
-// changes from the Settings window without an explicit refresh.
 static void refreshAllMenuColors(void) {
   if (!g_delegate || !g_delegate.statusMenu)
     return;
   for (NSMenuItem *it in g_delegate.statusMenu.itemArray) {
-    NSView *v = it.view;
-    if ([v respondsToSelector:@selector(refreshColors)]) {
-      [(id)v refreshColors];
+    NSDictionary *kv = it.representedObject;
+    if ([kv isKindOfClass:[NSDictionary class]] && kv[@"label"] &&
+        kv[@"value"]) {
+      it.attributedTitle = metricTitle(kv[@"label"], kv[@"value"]);
     }
   }
 }
@@ -1084,13 +896,8 @@ static void buildMenu(void) {
     g_delegate.statusItem =
         [statusBar statusItemWithLength:NSVariableStatusItemLength];
     NSStatusBarButton *button = g_delegate.statusItem.button;
-    button.title = @" mactop ";
     button.toolTip = localize(@"Menu_Tooltip");
-    CGFloat pfSize =
-        (CGFloat)(g_config.power_font_size > 0 ? g_config.power_font_size : 11);
-    button.font = [NSFont monospacedDigitSystemFontOfSize:pfSize
-                                                   weight:NSFontWeightMedium];
-    button.imagePosition = NSImageLeading;
+    button.attributedTitle = buildStatusTitle(0, 0, 0, 0, 0);
 
     NSMenu *menu = [[NSMenu alloc] init];
     menu.autoenablesItems = NO;
@@ -1099,7 +906,9 @@ static void buildMenu(void) {
     [menu addItem:makeBrandingItem()];
     [menu addItem:[NSMenuItem separatorItem]];
 
-    g_delegate.modelItem = makeHeaderItem(localize(@"Menu_AppleSilicon"));
+    g_delegate.modelItem = [[NSMenuItem alloc] initWithTitle:@""
+                                                       action:nil
+                                                keyEquivalent:@""];
     [menu addItem:g_delegate.modelItem];
     [menu addItem:[NSMenuItem separatorItem]];
 
@@ -1171,23 +980,20 @@ static void buildMenu(void) {
 
     [menu addItem:makeHeaderItem(localize(@"Menu_HISTORY"))];
     NSImage *emptySparkCPU = drawSparklineChart(
-        cpuHistory, SPARKLINE_HISTORY_SIZE, cpuColor(), localize(@"Menu_CPU"), 0,
-        nil);
+        cpuHistory, SPARKLINE_HISTORY_SIZE, cpuColor(), localize(@"Menu_CPU"));
     g_delegate.cpuSparkItem = makeSparkItem(emptySparkCPU);
     [menu addItem:g_delegate.cpuSparkItem];
     NSImage *emptySparkGPU = drawSparklineChart(
-        gpuHistory, SPARKLINE_HISTORY_SIZE, gpuColor(), localize(@"Menu_GPU"), 0,
-        nil);
+        gpuHistory, SPARKLINE_HISTORY_SIZE, gpuColor(), localize(@"Menu_GPU"));
     g_delegate.gpuSparkItem = makeSparkItem(emptySparkGPU);
     [menu addItem:g_delegate.gpuSparkItem];
     NSImage *emptySparkANE = drawSparklineChart(
-        aneHistory, SPARKLINE_HISTORY_SIZE, aneColor(), localize(@"Overlay_ANE"),
-        0, nil);
+        aneHistory, SPARKLINE_HISTORY_SIZE, aneColor(),
+        localize(@"Overlay_ANE"));
     g_delegate.aneSparkItem = makeSparkItem(emptySparkANE);
     [menu addItem:g_delegate.aneSparkItem];
-    NSImage *emptySparkMEM =
-        drawSparklineChart(memHistory, SPARKLINE_HISTORY_SIZE, memColor(),
-                           localize(@"Menu_RAM"), 0, @"0.0 / 0 GB");
+    NSImage *emptySparkMEM = drawSparklineChart(
+        memHistory, SPARKLINE_HISTORY_SIZE, memColor(), localize(@"Menu_RAM"));
     g_delegate.memSparkItem = makeSparkItem(emptySparkMEM);
     [menu addItem:g_delegate.memSparkItem];
     [menu addItem:[NSMenuItem separatorItem]];
@@ -1237,6 +1043,7 @@ static void buildMenu(void) {
                                                keyEquivalent:@"q"];
     quitItem.target = g_delegate;
     [menu addItem:quitItem];
+    menu.delegate = g_delegate;
     g_delegate.statusMenu = menu;
 
     // Do NOT set statusItem.menu — that couples menu width to button width.
@@ -1330,6 +1137,9 @@ void cleanupMenuBar(void) {
   }
   [g_settingsWindow showWindow:sender];
 }
+- (void)menuWillOpen:(NSMenu *)menu {
+  refreshAllMenuColors();
+}
 - (void)statusBarClicked:(id)sender {
   NSStatusBarButton *button = self.statusItem.button;
   // Anchor first item at the top of the button so menu drops below menu bar
@@ -1357,15 +1167,10 @@ void cleanupMenuBar(void) {
     }
     pushHistory(memHistory, memPct);
 
-    self.statusItem.button.image =
-        drawStatusBarImage(metrics.cpu_percent, metrics.gpu_percent,
-                           metrics.ane_percent, memPct, metrics.total_watts);
+    self.statusItem.button.attributedTitle = buildStatusTitle(
+        metrics.cpu_percent, metrics.gpu_percent, metrics.ane_percent, memPct,
+        metrics.total_watts);
 
-    // Clear title as it is now drawn in image
-    self.statusItem.button.title = @"";
-
-    // Update menu views...
-    MactopLabelView *mv = (MactopLabelView *)self.modelItem.view;
     // Build dynamic core summary — only show core types with non-zero counts
     NSMutableString *coreStr = [NSMutableString string];
     if (metrics.e_core_count > 0) {
@@ -1376,166 +1181,128 @@ void cleanupMenuBar(void) {
       [coreStr appendFormat:@" + %dS", metrics.s_core_count];
     }
     [coreStr appendFormat:@" + %dGPU", metrics.gpu_core_count];
-    mv.label.stringValue = [NSString
+    self.modelItem.title = [NSString
         stringWithFormat:@"%s  (%@)", metrics.model_name, coreStr];
 
-    MactopMetricView *v = (MactopMetricView *)self.cpuUsageItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Usage")
-                 value:[NSString
-                           stringWithFormat:@"%.1f%%", metrics.cpu_percent]];
+    setMetricItem(self.cpuUsageItem, localize(@"Menu_Usage"),
+                  [NSString stringWithFormat:@"%.1f%%", metrics.cpu_percent]);
     // E-Cluster: hide when e_core_count is 0 (M5+ has no E-cores)
     if (metrics.e_core_count > 0) {
       self.cpuEClusterItem.hidden = NO;
-      v = (MactopMetricView *)self.cpuEClusterItem.view;
-      [v setTwoToneLabel:localize(@"Menu_ECluster")
-                   value:[NSString stringWithFormat:@"%d MHz (%.1f%%)",
-                                                    metrics.ecluster_freq_mhz,
-                                                    metrics.ecluster_active]];
+      setMetricItem(self.cpuEClusterItem, localize(@"Menu_ECluster"),
+                    [NSString stringWithFormat:@"%d MHz (%.1f%%)",
+                                               metrics.ecluster_freq_mhz,
+                                               metrics.ecluster_active]);
     } else {
       self.cpuEClusterItem.hidden = YES;
     }
-    v = (MactopMetricView *)self.cpuPClusterItem.view;
-    [v setTwoToneLabel:localize(@"Menu_PCluster")
-                 value:[NSString stringWithFormat:@"%d MHz (%.1f%%)",
-                                                  metrics.pcluster_freq_mhz,
-                                                  metrics.pcluster_active]];
+    setMetricItem(self.cpuPClusterItem, localize(@"Menu_PCluster"),
+                  [NSString stringWithFormat:@"%d MHz (%.1f%%)",
+                                             metrics.pcluster_freq_mhz,
+                                             metrics.pcluster_active]);
 
     // S-Cluster: only show when data is present (M5+)
     if (metrics.scluster_freq_mhz > 0 || metrics.scluster_active > 0) {
       self.cpuSClusterItem.hidden = NO;
-      v = (MactopMetricView *)self.cpuSClusterItem.view;
-      [v setTwoToneLabel:localize(@"Menu_SCluster")
-                   value:[NSString stringWithFormat:@"%d MHz (%.1f%%)",
-                                                    metrics.scluster_freq_mhz,
-                                                    metrics.scluster_active]];
+      setMetricItem(self.cpuSClusterItem, localize(@"Menu_SCluster"),
+                    [NSString stringWithFormat:@"%d MHz (%.1f%%)",
+                                               metrics.scluster_freq_mhz,
+                                               metrics.scluster_active]);
     }
-    v = (MactopMetricView *)self.cpuWattsItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Power")
-                 value:[NSString
-                           stringWithFormat:@"%.2f W", metrics.cpu_watts]];
-    v = (MactopMetricView *)self.cpuTempItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Temp")
-                 value:[NSString stringWithFormat:@"%.1f°C", metrics.cpu_temp]];
+    setMetricItem(self.cpuWattsItem, localize(@"Menu_Power"),
+                  [NSString stringWithFormat:@"%.2f W", metrics.cpu_watts]);
+    setMetricItem(self.cpuTempItem, localize(@"Menu_Temp"),
+                  [NSString stringWithFormat:@"%.1f°C", metrics.cpu_temp]);
 
-    v = (MactopMetricView *)self.gpuUsageItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Usage")
-                 value:[NSString stringWithFormat:@"%.1f%% (%d MHz)",
-                                                  metrics.gpu_percent,
-                                                  metrics.gpu_freq_mhz]];
-    v = (MactopMetricView *)self.gpuWattsItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Power")
-                 value:[NSString
-                           stringWithFormat:@"%.2f W", metrics.gpu_watts]];
+    setMetricItem(self.gpuUsageItem, localize(@"Menu_Usage"),
+                  [NSString stringWithFormat:@"%.1f%% (%d MHz)",
+                                             metrics.gpu_percent,
+                                             metrics.gpu_freq_mhz]);
+    setMetricItem(self.gpuWattsItem, localize(@"Menu_Power"),
+                  [NSString stringWithFormat:@"%.2f W", metrics.gpu_watts]);
     double activeTF = (metrics.gpu_percent / 100.0) * metrics.tflops_fp32;
-    v = (MactopMetricView *)self.gpuTflopsItem.view;
-    [v setTwoToneLabel:localize(@"Menu_TFLOPs")
-                 value:[NSString stringWithFormat:@"%.2f / %.2f FP32", activeTF,
-                                                  metrics.tflops_fp32]];
-    v = (MactopMetricView *)self.gpuTempItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Temp")
-                 value:[NSString stringWithFormat:@"%.1f°C", metrics.gpu_temp]];
+    setMetricItem(self.gpuTflopsItem, localize(@"Menu_TFLOPs"),
+                  [NSString stringWithFormat:@"%.2f / %.2f FP32", activeTF,
+                                             metrics.tflops_fp32]);
+    setMetricItem(self.gpuTempItem, localize(@"Menu_Temp"),
+                  [NSString stringWithFormat:@"%.1f°C", metrics.gpu_temp]);
 
     double memUsedGB =
         (double)metrics.mem_used_bytes / (1024.0 * 1024.0 * 1024.0);
     double memTotalGB =
         (double)metrics.mem_total_bytes / (1024.0 * 1024.0 * 1024.0);
-    v = (MactopMetricView *)self.memUsageItem.view;
-    [v setTwoToneLabel:localize(@"Menu_RAM")
-                 value:[NSString stringWithFormat:@"%.1f / %.0f GB (%.1f%%)",
-                                                  memUsedGB, memTotalGB,
-                                                  memPct]];
+    setMetricItem(self.memUsageItem, localize(@"Menu_RAM"),
+                  [NSString stringWithFormat:@"%.1f / %.0f GB (%.1f%%)",
+                                             memUsedGB, memTotalGB, memPct]);
     double swapUsedGB =
         (double)metrics.swap_used_bytes / (1024.0 * 1024.0 * 1024.0);
     double swapTotalGB =
         (double)metrics.swap_total_bytes / (1024.0 * 1024.0 * 1024.0);
-    v = (MactopMetricView *)self.memSwapItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Swap")
-                 value:[NSString stringWithFormat:@"%.1f / %.1f GB", swapUsedGB,
-                                                  swapTotalGB]];
-    v = (MactopMetricView *)self.dramBwItem.view;
-    [v setTwoToneLabel:localize(@"Menu_DRAMBW")
-                 value:[NSString
-                           stringWithFormat:@"%.1f GB/s",
-                                            metrics.dram_bw_combined_gbs]];
+    setMetricItem(self.memSwapItem, localize(@"Menu_Swap"),
+                  [NSString stringWithFormat:@"%.1f / %.1f GB", swapUsedGB,
+                                             swapTotalGB]);
+    setMetricItem(self.dramBwItem, localize(@"Menu_DRAMBW"),
+                  [NSString stringWithFormat:@"%.1f GB/s",
+                                             metrics.dram_bw_combined_gbs]);
 
-    v = (MactopMetricView *)self.netItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Network")
-                 value:[NSString
-                           stringWithFormat:@"↓ %@  ↑ %@",
-                                            formatThroughput(
-                                                metrics.net_in_bytes_per_sec),
-                                            formatThroughput(
-                                                metrics
-                                                    .net_out_bytes_per_sec)]];
-    v = (MactopMetricView *)self.rdmaItem.view;
-    [v setTwoToneLabel:localize(@"Menu_RDMA")
-                 value:[NSString stringWithUTF8String:metrics.rdma_status]];
+    setMetricItem(self.netItem, localize(@"Menu_Network"),
+                  [NSString stringWithFormat:@"↓ %@  ↑ %@",
+                                             formatThroughput(
+                                                 metrics.net_in_bytes_per_sec),
+                                             formatThroughput(metrics
+                                                                  .net_out_bytes_per_sec)]);
+    setMetricItem(self.rdmaItem, localize(@"Menu_RDMA"),
+                  [NSString stringWithUTF8String:metrics.rdma_status]);
 
-    v = (MactopMetricView *)self.diskItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Disk")
-                 value:[NSString stringWithFormat:localize(@"Menu_DiskRate"),
-                                                  metrics.disk_read_kb_per_sec,
-                                                  metrics.disk_write_kb_per_sec]];
+    setMetricItem(self.diskItem, localize(@"Menu_Disk"),
+                  [NSString stringWithFormat:localize(@"Menu_DiskRate"),
+                                             metrics.disk_read_kb_per_sec,
+                                             metrics.disk_write_kb_per_sec]);
 
-    v = (MactopMetricView *)self.powerTotalItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Total")
-                 value:[NSString
-                           stringWithFormat:@"%.2f W", metrics.total_watts]];
-    v = (MactopMetricView *)self.powerPackageItem.view;
-    [v setTwoToneLabel:localize(@"Menu_System")
-                 value:[NSString
-                           stringWithFormat:@"%.2f W", metrics.package_watts]];
-    v = (MactopMetricView *)self.powerCpuItem.view;
-    [v setTwoToneLabel:[NSString stringWithFormat:@"%@:", localize(@"Menu_CPU")]
-                 value:[NSString
-                           stringWithFormat:@"%.2f W", metrics.cpu_watts]];
-    v = (MactopMetricView *)self.powerGpuItem.view;
-    [v setTwoToneLabel:[NSString stringWithFormat:@"%@:", localize(@"Menu_GPU")]
-                 value:[NSString
-                           stringWithFormat:@"%.2f W", metrics.gpu_watts]];
-    v = (MactopMetricView *)self.powerAneItem.view;
-    [v setTwoToneLabel:[NSString stringWithFormat:@"%@:", localize(@"Overlay_ANE")]
-                 value:[NSString
-                           stringWithFormat:@"%.2f W", metrics.ane_watts]];
-    v = (MactopMetricView *)self.powerDramItem.view;
-    [v setTwoToneLabel:[NSString stringWithFormat:@"%@:", localize(@"Overlay_Memory")]
-                 value:[NSString
-                           stringWithFormat:@"%.2f W", metrics.dram_watts]];
-    v = (MactopMetricView *)self.thermalItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Thermal")
-                 value:[NSString stringWithUTF8String:metrics.thermal_state]];
+    setMetricItem(self.powerTotalItem, localize(@"Menu_Total"),
+                  [NSString stringWithFormat:@"%.2f W", metrics.total_watts]);
+    setMetricItem(self.powerPackageItem, localize(@"Menu_System"),
+                  [NSString stringWithFormat:@"%.2f W", metrics.package_watts]);
+    setMetricItem(self.powerCpuItem,
+                  [NSString stringWithFormat:@"%@:", localize(@"Menu_CPU")],
+                  [NSString stringWithFormat:@"%.2f W", metrics.cpu_watts]);
+    setMetricItem(self.powerGpuItem,
+                  [NSString stringWithFormat:@"%@:", localize(@"Menu_GPU")],
+                  [NSString stringWithFormat:@"%.2f W", metrics.gpu_watts]);
+    setMetricItem(self.powerAneItem,
+                  [NSString stringWithFormat:@"%@:", localize(@"Overlay_ANE")],
+                  [NSString stringWithFormat:@"%.2f W", metrics.ane_watts]);
+    setMetricItem(self.powerDramItem,
+                  [NSString stringWithFormat:@"%@:", localize(@"Overlay_Memory")],
+                  [NSString stringWithFormat:@"%.2f W", metrics.dram_watts]);
+    setMetricItem(self.thermalItem, localize(@"Menu_Thermal"),
+                  [NSString stringWithUTF8String:metrics.thermal_state]);
 
     // Sparklines
     MactopImageView *iv = (MactopImageView *)self.cpuSparkItem.view;
-    iv.imageView.image =
-        drawSparklineChart(cpuHistory, SPARKLINE_HISTORY_SIZE, cpuColor(),
-                           localize(@"Menu_CPU"), metrics.cpu_percent, nil);
+    iv.imageView.image = drawSparklineChart(
+        cpuHistory, SPARKLINE_HISTORY_SIZE, cpuColor(), localize(@"Menu_CPU"));
     iv = (MactopImageView *)self.gpuSparkItem.view;
-    iv.imageView.image =
-        drawSparklineChart(gpuHistory, SPARKLINE_HISTORY_SIZE, gpuColor(),
-                           localize(@"Menu_GPU"), metrics.gpu_percent, nil);
+    iv.imageView.image = drawSparklineChart(
+        gpuHistory, SPARKLINE_HISTORY_SIZE, gpuColor(), localize(@"Menu_GPU"));
     iv = (MactopImageView *)self.aneSparkItem.view;
-    iv.imageView.image =
-        drawSparklineChart(aneHistory, SPARKLINE_HISTORY_SIZE, aneColor(),
-                           localize(@"Overlay_ANE"), metrics.ane_percent, nil);
-    NSString *memValStr =
-        [NSString stringWithFormat:@"%.1f / %.0f GB", memUsedGB, memTotalGB];
+    iv.imageView.image = drawSparklineChart(
+        aneHistory, SPARKLINE_HISTORY_SIZE, aneColor(),
+        localize(@"Overlay_ANE"));
     iv = (MactopImageView *)self.memSparkItem.view;
-    iv.imageView.image =
-        drawSparklineChart(memHistory, SPARKLINE_HISTORY_SIZE, memColor(),
-                           localize(@"Menu_RAM"), memPct, memValStr);
+    iv.imageView.image = drawSparklineChart(
+        memHistory, SPARKLINE_HISTORY_SIZE, memColor(), localize(@"Menu_RAM"));
 
     // Fan data — show/hide individual items based on count
     NSMenuItem *fanItems[4] = {self.fan0Item, self.fan1Item, self.fan2Item, self.fan3Item};
     for (int i = 0; i < 4; i++) {
       if (i < metrics.fan_count) {
         fanItems[i].hidden = NO;
-        v = (MactopMetricView *)fanItems[i].view;
         NSString *name = [NSString stringWithUTF8String:metrics.fan_name[i]];
         if (name.length == 0)
           name = [NSString stringWithFormat:localize(@"Menu_FanItem"), i];
-        [v setTwoToneLabel:[NSString stringWithFormat:@"%@:", name]
-                     value:[NSString stringWithFormat:@"%d RPM", metrics.fan_rpm[i]]];
+        setMetricItem(fanItems[i], [NSString stringWithFormat:@"%@:", name],
+                      [NSString stringWithFormat:@"%d RPM", metrics.fan_rpm[i]]);
       } else {
         fanItems[i].hidden = YES;
       }
