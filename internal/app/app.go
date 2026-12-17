@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gdamore/tcell/v3"
 	"github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 	w "github.com/metaspartan/gotui/v5/widgets"
@@ -61,7 +62,7 @@ func setupUI() {
 	updateHelpText()
 	stderrLogger.Printf("Model: %s\nE-Core Count: %d\nP-Core Count: %d\nS-Core Count: %d\nGPU Core Count: %d", modelName, eCoreCount, pCoreCount, sCoreCount, gpuCoreCount)
 
-	processList = w.NewList()
+	processList = newStickyHeaderList()
 	processList.Title = i18n.T("TUI_ProcessList")
 	processList.TextStyle = ui.NewStyle(ui.ColorGreen)
 	processList.WrapText = false
@@ -426,6 +427,7 @@ func updateHelpText() {
 		updateInterval,
 	)
 
+	fullText += "\n  d: Toggle process details (wide: docked; small: popup). Tab: list/details focus\n"
 	lines := strings.Split(fullText, "\n")
 	_, termHeight := GetCachedTerminalDimensions()
 
@@ -532,12 +534,7 @@ func togglePartyMode() {
 				renderMutex.Lock()
 				updateProcessList()
 				width, height := ui.TerminalDimensions()
-				ui.Clear()
-				if width > 2 && height > 2 {
-					ui.Render(mainBlock, grid)
-				} else {
-					ui.Render(mainBlock)
-				}
+				drawScreen(width, height)
 				renderMutex.Unlock()
 			}
 		}()
@@ -550,6 +547,9 @@ func renderUI() {
 	renderMutex.Lock()
 	defer renderMutex.Unlock()
 	w, h := ui.TerminalDimensions()
+	if renderProcessDetails(w, h) {
+		return
+	}
 	if w > 2 && h > 2 {
 		if killPending {
 			ui.Render(mainBlock, grid, confirmModal) // Render on top
@@ -655,6 +655,10 @@ func runAlternateMode() bool {
 	}
 	if headless {
 		runHeadless(headlessCount)
+		return true
+	}
+	if noTUIRequested() {
+		runWithoutTUI()
 		return true
 	}
 	return false
@@ -830,6 +834,10 @@ func Run() {
 		stderrLogger.Fatalf("failed to initialize gotui: %v", err)
 	}
 	defer ui.Close()
+	// Clicks and the wheel only. gotui enables tcell's default, which also
+	// reports every pointer move over the window, and mactop uses only clicks
+	// and the wheel.
+	ui.DefaultBackend.Screen.EnableMouse(tcell.MouseButtonEvents)
 
 	// Show branded loading screen immediately — gives instant visual feedback
 	// while metrics subsystems initialize (especially DRAM BW calibration on M5+).
@@ -845,7 +853,7 @@ func Run() {
 
 	if prometheusPort != "" {
 		startPrometheusServer(prometheusPort)
-		stderrLogger.Printf("Prometheus metrics available at http://localhost:%s/metrics\n", prometheusPort)
+		stderrLogger.Printf("Prometheus metrics available at %s\n", prometheusURL(prometheusPort))
 	}
 	setupUI()
 	initializeTheme(colorName, setColor, interval, setInterval)
@@ -1065,7 +1073,7 @@ func updateCPUHistory(totalUsage float64) {
 			}
 
 			// In history_soc: single current value line + peak number in title only
-			if currentConfig.DefaultLayout == LayoutHistorySoC {
+			if isHistorySoCLayout() {
 				currentPeak := 0.0
 				if len(visiblePeak) > 0 {
 					currentPeak = visiblePeak[len(visiblePeak)-1]
@@ -1101,8 +1109,8 @@ func updateMemoryHistory(memoryMetrics MemoryMetrics) {
 	if memoryHistoryChart != nil {
 		termWidth, _ := GetCachedTerminalDimensions()
 		visibleWidth := (termWidth / 2) - 4 // Half width, account for borders
-		if currentConfig.DefaultLayout == LayoutHistorySoC {
-			visibleWidth = (termWidth / 3) - 4
+		if cols := historySoCBottomColumns(); cols > 0 {
+			visibleWidth = (termWidth / cols) - 4
 		}
 		if visibleWidth <= 0 || visibleWidth > len(memoryUsedHistory) {
 			visibleWidth = len(memoryUsedHistory)
@@ -1150,17 +1158,13 @@ func aneOnOffLabel(dutyPct float64) string {
 // particular the power-state fallback never showing a wattage, since the C side
 // leaves ANEW at 0 there) is unit-testable without a live UI widget.
 func aneGaugeTitle(m CPUMetrics, aneUtil, bw float64, bwMode bool) string {
-	if m.ANEExclave {
-		return fmt.Sprintf("ANE: %s", aneOnOffLabel(aneUtil))
-	}
-	if m.ANEPowered && !bwMode {
-		// IORegistry power-state fallback (non-exclave Ultra dies on macOS 27):
-		// the C side populates aneActive (the duty cycle) but never anePower, so
-		// ANEW is provably 0 here — a wattage template (compact or not) would
-		// render "0.0W" and contradict the powered/idle label. This must run
-		// before the compact branch, since compact layouts would otherwise embed
-		// the dead watts via Metrics_ANEGaugeCompact.
-		return fmt.Sprintf("ANE %s", anePoweredLabel(aneUtil))
+	if !aneUsesPowerTier(m) {
+		if m.ANEExclave {
+			return fmt.Sprintf("ANE: %s", aneOnOffLabel(aneUtil))
+		}
+		if m.ANEPowered && !bwMode {
+			return fmt.Sprintf("ANE %s", anePoweredLabel(aneUtil))
+		}
 	}
 	if isCompactLayout() {
 		if bwMode {
@@ -1180,6 +1184,9 @@ func aneGaugeTitle(m CPUMetrics, aneUtil, bw float64, bwMode bool) string {
 // return "" so the Gauge falls back to its default percent label. Mirrors the
 // power-state branches of aneGaugeTitle so the bar label and title agree.
 func aneGaugeInnerLabel(m CPUMetrics, aneUtil float64, bwMode bool) string {
+	if aneUsesPowerTier(m) {
+		return ""
+	}
 	switch {
 	case m.ANEExclave:
 		return aneOnOffLabel(aneUtil)
@@ -1196,14 +1203,13 @@ func aneGaugeInnerLabel(m CPUMetrics, aneUtil float64, bwMode bool) string {
 // ANEW is provably 0 on that fallback path) is unit-testable without a live UI
 // widget.
 func aneChartTitle(m CPUMetrics, anePct, peak, aneWatts, aneBW float64, bwMode bool, isPeakLayout bool) string {
-	if m.ANEExclave {
-		return fmt.Sprintf("ANE: %s", aneOnOffLabel(anePct))
-	}
-	if m.ANEPowered && !bwMode {
-		// Power-state fallback: anePower is never set, so ANEW is 0 and any
-		// wattage-bearing template would render "... 0.00W". Use the
-		// powered/idle word, matching aneGaugeTitle.
-		return fmt.Sprintf("ANE: %s", anePoweredLabel(anePct))
+	if !aneUsesPowerTier(m) {
+		if m.ANEExclave {
+			return fmt.Sprintf("ANE: %s", aneOnOffLabel(anePct))
+		}
+		if m.ANEPowered && !bwMode {
+			return fmt.Sprintf("ANE: %s", anePoweredLabel(anePct))
+		}
 	}
 	if isPeakLayout {
 		if bwMode {
@@ -1238,6 +1244,9 @@ const (
 // priority (binary ON/idle), then the ANEPowered fallback (powered/idle),
 // otherwise percentages.
 func aneClusterLabelModeFor(m CPUMetrics) aneClusterLabelMode {
+	if aneUsesPowerTier(m) {
+		return aneClusterLabelPercent
+	}
 	if m.ANEExclave {
 		return aneClusterLabelExclave
 	}
@@ -1300,7 +1309,7 @@ func formatDualANEClusterChartText(c0, c1 float64, mode aneClusterLabelMode, nCl
 // diverging — so it returns false and the caller falls back to the
 // gauge-consistent single-series path.
 func shouldRenderDualANEClusters(m CPUMetrics) bool {
-	if len(m.ANEClusterActive) <= 1 {
+	if len(m.ANEClusterActive) <= 1 || aneUsesPowerTier(m) {
 		return false
 	}
 	return m.ANEPowered || m.ANEExclave
@@ -1370,7 +1379,7 @@ func updateCPUGaugeTitles(totalUsage float64, cpuMetrics CPUMetrics) {
 	coreSummary := FormatCoreSummary(cpuCoreWidget.eCoreCount, cpuCoreWidget.pCoreCount, cpuCoreWidget.sCoreCount)
 	totalCPUCores := cpuCoreWidget.eCoreCount + cpuCoreWidget.pCoreCount + cpuCoreWidget.sCoreCount
 	cpuFreqStr := formatCPUFreq(cpuMetrics)
-	if isCompactLayout() {
+	if isCompactLayout() || currentConfig.DefaultLayout == LayoutAlternativeCPU {
 		cpuGauge.Title = fmt.Sprintf(i18n.T("Metrics_CPUGaugeCompact"), totalUsage, formatTemp(cpuMetrics.CPUTemp))
 	} else {
 		cpuGauge.Title = fmt.Sprintf(i18n.T("Metrics_CPUGauge"),
@@ -1408,15 +1417,15 @@ func updateCPUGaugeTitles(totalUsage float64, cpuMetrics CPUMetrics) {
 func updatePowerChartText(cpuMetrics CPUMetrics, thermalStr string) {
 	PowerChart.Title = i18n.T("TUI_PowerUsage")
 
-	// When the ANE energy counter is dead (macOS 27+), a wattage reading
-	// would always be a meaningless 0.00 W — show fabric bandwidth instead,
-	// matching the ANE gauge.
+	// When the ANE energy counter is dead (macOS 27+), wattage is unavailable.
+	// Keep this power-only chart in watts instead of mixing in bandwidth units;
+	// the ANE gauge and history charts still expose the bandwidth fallback.
 	bwMode := aneBWLabelMode(cpuMetrics)
 
 	if isCompactLayout() {
 		aneStr := fmt.Sprintf("%.1fW", cpuMetrics.ANEW)
 		if bwMode {
-			aneStr = fmt.Sprintf("%.1fGB/s", cpuMetrics.ANEBW)
+			aneStr = "N/A"
 		}
 		PowerChart.Title = i18n.T("Metrics_PowerChartTitleCompact")
 		PowerChart.Text = fmt.Sprintf(i18n.T("Metrics_PowerChartTextCompact"),
@@ -1430,7 +1439,7 @@ func updatePowerChartText(cpuMetrics CPUMetrics, thermalStr string) {
 	} else {
 		aneStr := fmt.Sprintf("%.2f W", cpuMetrics.ANEW)
 		if bwMode {
-			aneStr = fmt.Sprintf("%.2f GB/s", cpuMetrics.ANEBW)
+			aneStr = "N/A"
 		}
 		uptimeSeconds, _ := GetNativeUptime()
 		uptimeStr := formatTime(float64(uptimeSeconds))
@@ -1447,6 +1456,10 @@ func updatePowerChartText(cpuMetrics CPUMetrics, thermalStr string) {
 		)
 	}
 
+	if line := formatFanSummaryLine(cpuMetrics.Fans, isCompactLayout()); line != "" {
+		PowerChart.Text += "\n" + line
+	}
+
 	if line := formatBatteryLine(); line != "" {
 		PowerChart.Text += "\n" + line
 	}
@@ -1454,6 +1467,30 @@ func updatePowerChartText(cpuMetrics CPUMetrics, thermalStr string) {
 	if line := powerSupplyLine(); line != "" {
 		PowerChart.Text += "\n" + line
 	}
+}
+
+func formatFanSummaryLine(fans []FanInfo, compact bool) string {
+	if len(fans) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(fans))
+	for _, fan := range fans {
+		if !fan.TachReadable {
+			continue
+		}
+		parts = append(parts, fmt.Sprintf("%d", fan.ActualRPM))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	if len(parts) == 1 {
+		return fmt.Sprintf("Fan: %s RPM", parts[0])
+	}
+	sep := " / "
+	if compact {
+		sep = "/"
+	}
+	return fmt.Sprintf("Fans: %s RPM", strings.Join(parts, sep))
 }
 
 func updateMemoryGaugeTitle(memoryMetrics MemoryMetrics) {
@@ -1602,7 +1639,7 @@ func renderGPUHistoryChart(gpuMetrics GPUMetrics, avgGPU, effectiveNow float64) 
 	}
 	termWidth, _ := GetCachedTerminalDimensions()
 	visibleWidth := termWidth - 4
-	if currentConfig.DefaultLayout == LayoutHistoryFull || currentConfig.DefaultLayout == LayoutHistorySoC {
+	if currentConfig.DefaultLayout == LayoutHistoryFull || isHistorySoCLayout() {
 		visibleWidth = (termWidth / 2) - 4
 	}
 	if visibleWidth <= 0 || visibleWidth > len(gpuValues) {
@@ -1613,7 +1650,7 @@ func renderGPUHistoryChart(gpuMetrics GPUMetrics, avgGPU, effectiveNow float64) 
 	visibleEffective := gpuEffectiveHistory[len(gpuEffectiveHistory)-visibleWidth:]
 	visiblePeak := gpuPeakHistory[len(gpuPeakHistory)-visibleWidth:]
 
-	if currentConfig.DefaultLayout == LayoutHistorySoC {
+	if isHistorySoCLayout() {
 		currentPeak := 0.0
 		if len(visiblePeak) > 0 {
 			currentPeak = visiblePeak[len(visiblePeak)-1]
@@ -1701,7 +1738,7 @@ func updateNetDiskUI(netdiskMetrics NetDiskMetrics) {
 	if ssdReadHistoryChart != nil {
 		termWidth, _ := GetCachedTerminalDimensions()
 		visibleWidth := termWidth - 4
-		if currentConfig.DefaultLayout == LayoutHistorySoC {
+		if historySoCBottomColumns() == 3 {
 			visibleWidth = (termWidth / 3) - 4
 		}
 		if visibleWidth <= 0 || visibleWidth > len(ssdReadHistory) {
@@ -1836,8 +1873,8 @@ func updateTBNetUI(tbStats []ThunderboltNetStats) {
 }
 
 func parseCommandLineFlags() {
-	flag.StringVar(&prometheusPort, "prometheus", "", "Port to run Prometheus metrics server on (e.g. :9090)")
-	flag.StringVar(&prometheusPort, "p", "", "Port to run Prometheus metrics server on (e.g. :9090)")
+	flag.StringVar(&prometheusPort, "prometheus", "", "Port or host:port to run Prometheus metrics server on (e.g. 9090, or 127.0.0.1:9090 for localhost only)")
+	flag.StringVar(&prometheusPort, "p", "", "Port or host:port to run Prometheus metrics server on (e.g. 9090, or 127.0.0.1:9090 for localhost only)")
 	flag.BoolVar(&headless, "headless", false, "Run in headless mode (no TUI, output JSON to stdout)")
 	flag.BoolVar(&headlessPretty, "pretty", false, "Pretty print output in headless mode")
 	flag.IntVar(&headlessCount, "count", 0, "Number of samples to collect in headless mode (0 = infinite)")
@@ -1853,7 +1890,8 @@ func parseCommandLineFlags() {
 	flag.StringVar(&networkUnit, "unit-network", "auto", "Network unit: auto, byte, kb, mb, gb")
 	flag.StringVar(&diskUnit, "unit-disk", "auto", "Disk unit: auto, byte, kb, mb, gb")
 	flag.StringVar(&tempUnit, "unit-temp", "celsius", "Temperature unit: celsius, fahrenheit")
-	flag.BoolVar(&menubar, "menubar", false, "Run as macOS menu bar status item (no TUI)")
+	flag.BoolVar(&menubar, "menubar", false, "Run as macOS menu bar status item alongside the TUI (add --no-tui to run it alone)")
+	flag.BoolVar(&noTUI, "no-tui", false, "With --menubar or --overlay: run without the terminal UI, no terminal needed")
 	flag.BoolVar(&menubarWorker, "menubar-worker", false, "Internal: Run as menu bar worker process")
 	flag.BoolVar(&overlay, "overlay", false, "Show floating overlay HUD window on top of all apps (requires Screen Recording permission for FPS)")
 	flag.BoolVar(&overlayWorker, "overlay-worker", false, "Internal: Run as overlay worker process")

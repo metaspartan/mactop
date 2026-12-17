@@ -20,27 +20,45 @@ type CPUUsage struct {
 type CPUMetrics struct {
 	EClusterActive, EClusterFreqMHz, PClusterActive, PClusterFreqMHz int
 	SClusterActive, SClusterFreqMHz                                  int
+	EClusterMaxMHz, PClusterMaxMHz, SClusterMaxMHz                   int
 	ECores, PCores, SCores                                           []int
 	CoreMetrics                                                      map[string]int
 	ANEW, CPUW, GPUW, DRAMW, GPUSRAMW, PackageW, SystemW             float64
-	ANEActive                                                        float64
-	ANEPowered                                                       bool // ANEActive is binary power-domain state (M5 Max non-root), not a true %
-	ANEExclave                                                       bool // exclave ANE (M5/M5 Max): show binary ON/idle, never a %
-	ANEClusterCount                                                  int
-	ANEClusterActive                                                 []float64
-	ANEReadBW                                                        float64
-	ANEWriteBW                                                       float64
-	CoreUsages                                                       []float64
-	AvgUsage                                                         float64
-	Throttled                                                        bool
-	CPUTemp                                                          float64
-	GPUTemp                                                          float64
-	DRAMReadBW                                                       float64
-	DRAMWriteBW                                                      float64
-	DRAMBWCombined                                                   float64
-	ANEBW                                                            float64
-	Fans                                                             []FanInfo
-	TempSensors                                                      []TempSensor
+	// ChipW is the whole chip (CPU, GPU, ANE and the blocks that have no
+	// counter of their own); 0 when unknown.
+	ChipW float64
+	// DisplayW is the backlight of the built-in display, a part of the total;
+	// 0 without one.
+	DisplayW float64
+	// DCSW is the memory controller; DRAMW does not include it.
+	DCSW float64
+	// SSDW is the internal SSD and KeyboardW the keyboard backlight, parts of
+	// the total; 0 when unknown.
+	SSDW, KeyboardW float64
+	// DisplayOtherW is what the lit built-in display draws beyond its
+	// backlight, an estimate (see estimateDisplayOtherPower); 0 while it is off.
+	DisplayOtherW float64
+	// WiFiW is the Wi-Fi radio, an estimate (see estimateWiFiPower); 0 while
+	// it is off.
+	WiFiW            float64
+	ANEActive        float64
+	ANEPowered       bool // ANEActive is binary power-domain state (M5 Max non-root), not a true %
+	ANEExclave       bool // exclave ANE (M5/M5 Max): show binary ON/idle, never a %
+	ANEClusterCount  int
+	ANEClusterActive []float64
+	ANEReadBW        float64
+	ANEWriteBW       float64
+	CoreUsages       []float64
+	AvgUsage         float64
+	Throttled        bool
+	CPUTemp          float64
+	GPUTemp          float64
+	DRAMReadBW       float64
+	DRAMWriteBW      float64
+	DRAMBWCombined   float64
+	ANEBW            float64
+	Fans             []FanInfo
+	TempSensors      []TempSensor
 }
 
 type SystemInfo struct {
@@ -208,6 +226,13 @@ func (w *CPUCoreWidget) UpdateUsage(usage []float64) {
 	}
 }
 
+func fewestCoreColumns(cols, availableHeight, totalCores int) int {
+	for cols > 1 && (totalCores+cols-2)/(cols-1) <= availableHeight {
+		cols--
+	}
+	return cols
+}
+
 func (w *CPUCoreWidget) calculateLayout(availableWidth, availableHeight, totalCores int) (int, int, []int, []int) {
 	cols := 4
 	if totalCores > 16 {
@@ -216,6 +241,9 @@ func (w *CPUCoreWidget) calculateLayout(availableWidth, availableHeight, totalCo
 	minColWidth := 20
 	if (availableWidth / cols) < minColWidth {
 		cols = max(1, availableWidth/minColWidth)
+	}
+	if currentConfig.DefaultLayout == LayoutAlternativeCPU {
+		cols = fewestCoreColumns(cols, availableHeight, totalCores)
 	}
 	rows := (totalCores + cols - 1) / cols
 	if rows > availableHeight {

@@ -3,7 +3,9 @@ package app
 import (
 	"fmt"
 	"math"
+	"net"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
@@ -11,8 +13,31 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
-func startPrometheusServer(port string) {
-	port = strings.TrimPrefix(port, ":")
+// prometheusListenAddr turns the -p/--prometheus value into the address the
+// metrics server listens on. A bare port ("2112") or ":2112" keeps the
+// previous behaviour and listens on all interfaces; a host:port value such as
+// "127.0.0.1:2112" or "[::1]:2112" listens on that address only.
+func prometheusListenAddr(value string) string {
+	if strings.Contains(value, ":") {
+		return value
+	}
+	return ":" + value
+}
+
+// prometheusURL is the address shown to the user for the metrics endpoint.
+func prometheusURL(value string) string {
+	host, port, err := net.SplitHostPort(prometheusListenAddr(value))
+	if err != nil {
+		return value
+	}
+	if host == "" {
+		host = "localhost"
+	}
+	return "http://" + net.JoinHostPort(host, port) + "/metrics"
+}
+
+func startPrometheusServer(listen string) {
+	addr := prometheusListenAddr(listen)
 	registry := prometheus.NewRegistry()
 	registry.MustRegister(cpuUsage)
 	registry.MustRegister(ecoreUsage)
@@ -51,7 +76,7 @@ func startPrometheusServer(port string) {
 
 	http.Handle("/metrics", handler)
 	go func() {
-		err := http.ListenAndServe(":"+port, nil)
+		err := http.ListenAndServe(addr, nil)
 		if err != nil {
 			stderrLogger.Printf("Failed to start Prometheus metrics server: %v\n", err)
 		}
@@ -95,7 +120,7 @@ func initializePrometheusSeries(sysInfo SystemInfo) {
 		tbNetworkSpeed.With(prometheus.Labels{"direction": direction}).Set(0)
 	}
 	for i := 0; i < sysInfo.CoreCount; i++ {
-		cpuCoreUsage.With(prometheus.Labels{"core": fmt.Sprintf("%d", i), "type": coreTypeForIndex(i, sysInfo)}).Set(0)
+		cpuCoreUsage.WithLabelValues(strconv.Itoa(i), coreTypeForIndex(i, sysInfo)).Set(0)
 	}
 }
 
@@ -142,6 +167,13 @@ func cpuMetricsFromSoc(m SocMetrics, coreUsages []float64, avgUsage float64, thr
 		DRAMW:            m.DRAMPower,
 		GPUSRAMW:         m.GPUSRAMPower,
 		SystemW:          m.SystemPower,
+		ChipW:            plausiblePowerW(m.ChipPower),
+		DisplayW:         plausiblePowerW(m.DisplayPower),
+		DCSW:             plausiblePowerW(m.DCSPower),
+		SSDW:             plausiblePowerW(m.SSDPower),
+		KeyboardW:        plausiblePowerW(m.KeyboardPower),
+		DisplayOtherW:    estimateDisplayOtherPower(m.DisplayOn),
+		WiFiW:            estimateWiFiPower(m.WiFiAwake),
 		PackageW:         m.TotalPower,
 		Throttled:        throttled,
 		CPUTemp:          float64(m.CPUTemp),
@@ -152,6 +184,9 @@ func cpuMetricsFromSoc(m SocMetrics, coreUsages []float64, avgUsage float64, thr
 		PClusterFreqMHz:  int(m.PClusterFreqMHz),
 		SClusterActive:   int(m.SClusterActive),
 		SClusterFreqMHz:  int(m.SClusterFreqMHz),
+		EClusterMaxMHz:   int(m.EClusterMaxMHz),
+		PClusterMaxMHz:   int(m.PClusterMaxMHz),
+		SClusterMaxMHz:   int(m.SClusterMaxMHz),
 		DRAMReadBW:       m.DRAMReadBW,
 		DRAMWriteBW:      m.DRAMWriteBW,
 		DRAMBWCombined:   m.DRAMBWCombined,
@@ -178,7 +213,23 @@ const aneBWRefFloorGBs = 4.0
 // is dead (macOS 27 beta zeroed all per-block energy counters) but the AMC
 // "ANE RD/WR" byte counters show traffic, it falls back to a bandwidth-based
 // activity estimate so ANE usage doesn't silently read 0 on newer OSes.
+func aneUsesPowerTier(m CPUMetrics) bool {
+	return m.ANEW > 0 || aneWattsSeen.Load()
+}
+
 func aneUtilizationPercent(m CPUMetrics) float64 {
+	// 0. Power, once this session has seen the engine draw any, which is
+	// when it is known that its power is reported here. Every other signal
+	// below says whether the engine is awake, not how hard it works: on an
+	// M5 Max the PMP floor residency read 100% for a workload drawing 1.5 W
+	// and for one drawing 0.6 W alike, and stayed at 100% for five seconds
+	// after a job that took 250 ms and 20 mJ.
+	if m.ANEW > 0 {
+		aneWattsSeen.Store(true)
+	}
+	if aneWattsSeen.Load() {
+		return min(100, m.ANEW/aneMaxPowerW*100)
+	}
 	// 0a. Exclave ANE (M5 / M5 Max): CurrentPowerState is pinned high by
 	// background macOS ML services, so the duty cycle is only meaningful as a
 	// binary powered/idle state. Collapse to 0/100 and — crucially — do NOT
@@ -289,6 +340,11 @@ func aneBWLabelMode(m CPUMetrics) bool {
 	if m.ANEExclave || m.ANEPowered {
 		return false
 	}
+	// Where the engine's power is reported, an idle engine reads 0 W and
+	// that is what the label says, not a bandwidth.
+	if aneWattsSeen.Load() {
+		return false
+	}
 	return m.ANEW <= 0 && (m.ANEActive > 0 || m.ANEBW > 0 || aneBWModeLatched.Load())
 }
 
@@ -328,6 +384,48 @@ func calculateCoreAveragesForSystem(coreUsages []float64, sysInfo SystemInfo) (e
 	pcoreAvg = averageCoreRange(coreUsages, sysInfo.ECoreCount, sysInfo.PCoreCount)
 	scoreAvg = averageCoreRange(coreUsages, sysInfo.ECoreCount+sysInfo.PCoreCount, sysInfo.SCoreCount)
 	return ecoreAvg, pcoreAvg, scoreAvg
+}
+
+// clusterFreqRatio is how far a cluster's clock sits below its top DVFS
+// state, as a 0..1 factor. Unknown data returns 1, i.e. no adjustment.
+func clusterFreqRatio(freqMHz, maxFreqMHz int) float64 {
+	if freqMHz <= 0 || maxFreqMHz <= 0 {
+		return 1
+	}
+	if freqMHz >= maxFreqMHz {
+		return 1
+	}
+	return float64(freqMHz) / float64(maxFreqMHz)
+}
+
+// effectiveCPUUsage is CPU usage relative to what the chip could do at full
+// clock: each core's busy share is scaled by its cluster's current/top
+// frequency, then averaged over all cores. Plain usage says 100% for a core
+// that is busy at a third of its top frequency; this says about 33%.
+func effectiveCPUUsage(c CPUMetrics, sysInfo SystemInfo) float64 {
+	cores := effectiveCoreUsages(c, sysInfo)
+	if len(cores) == 0 {
+		return c.AvgUsage
+	}
+	return averageCPUUsage(cores)
+}
+
+// effectiveCoreUsages is the per-core form of effectiveCPUUsage: every
+// core's busy share scaled by its cluster's current/top frequency.
+func effectiveCoreUsages(c CPUMetrics, sysInfo SystemInfo) []float64 {
+	if len(c.CoreUsages) == 0 {
+		return nil
+	}
+	ratios := map[string]float64{
+		"e": clusterFreqRatio(c.EClusterFreqMHz, c.EClusterMaxMHz),
+		"p": clusterFreqRatio(c.PClusterFreqMHz, c.PClusterMaxMHz),
+		"s": clusterFreqRatio(c.SClusterFreqMHz, c.SClusterMaxMHz),
+	}
+	out := make([]float64, len(c.CoreUsages))
+	for i, usage := range c.CoreUsages {
+		out[i] = usage * ratios[coreTypeForIndex(i, sysInfo)]
+	}
+	return out
 }
 
 func coreTypeForIndex(index int, sysInfo SystemInfo) string {
@@ -413,7 +511,7 @@ func publishPrometheusMetrics(snapshot prometheusMetricsSnapshot) {
 	memoryPressureApproxGauge.Set(snapshot.Memory.PressureApprox)
 
 	for i, usage := range cpuMetrics.CoreUsages {
-		cpuCoreUsage.With(prometheus.Labels{"core": fmt.Sprintf("%d", i), "type": coreTypeForIndex(i, snapshot.SystemInfo)}).Set(usage)
+		cpuCoreUsage.WithLabelValues(strconv.Itoa(i), coreTypeForIndex(i, snapshot.SystemInfo)).Set(usage)
 	}
 
 	gpuUsage.Set(snapshot.GPUMetrics.ActivePercent)
@@ -518,60 +616,55 @@ func GetCPUPercentages() ([]float64, error) {
 	return percentages, nil
 }
 
-func getNetDiskMetrics() NetDiskMetrics {
-	var metrics NetDiskMetrics
+// Treat new devices and counter resets as new baselines, not traffic.
+func counterRate(current, previous uint64, elapsed float64) float64 {
+	if elapsed <= 0 || current < previous {
+		return 0
+	}
+	return float64(current-previous) / elapsed
+}
 
+func netDiskRates(netNow, netBefore map[string]NativeNetMetric, diskNow, diskBefore map[string]NativeDiskMetric, elapsed float64) NetDiskMetrics {
+	var metrics NetDiskMetrics
+	for name, current := range netNow {
+		if previous, exists := netBefore[name]; exists {
+			metrics.InBytesPerSec += counterRate(current.BytesRecv, previous.BytesRecv, elapsed)
+			metrics.OutBytesPerSec += counterRate(current.BytesSent, previous.BytesSent, elapsed)
+			metrics.InPacketsPerSec += counterRate(current.PacketsRecv, previous.PacketsRecv, elapsed)
+			metrics.OutPacketsPerSec += counterRate(current.PacketsSent, previous.PacketsSent, elapsed)
+		}
+	}
+	for name, current := range diskNow {
+		if previous, exists := diskBefore[name]; exists {
+			metrics.ReadKBytesPerSec += counterRate(current.ReadBytes, previous.ReadBytes, elapsed) / 1024
+			metrics.WriteKBytesPerSec += counterRate(current.WriteBytes, previous.WriteBytes, elapsed) / 1024
+			metrics.ReadOpsPerSec += counterRate(current.ReadOps, previous.ReadOps, elapsed)
+			metrics.WriteOpsPerSec += counterRate(current.WriteOps, previous.WriteOps, elapsed)
+		}
+	}
+	return metrics
+}
+
+var previousNetworkDevices map[string]NativeNetMetric
+var previousDiskDevices map[string]NativeDiskMetric
+
+func getNetDiskMetrics() NetDiskMetrics {
 	netDiskMutex.Lock()
 	defer netDiskMutex.Unlock()
-
 	now := time.Now()
 	elapsed := now.Sub(lastNetDiskTime).Seconds()
-	if elapsed <= 0 {
-		elapsed = 1
+	netMap, netErr := GetNativeNetworkMetrics()
+	diskMap, diskErr := GetNativeDiskMetrics()
+	// A failed snapshot invalidates its baseline; do not charge several
+	// intervals of accumulated counters to one interval on recovery.
+	if netErr != nil {
+		netMap = nil
 	}
-
-	// Native Network Metrics
-	netMap, err := GetNativeNetworkMetrics()
-	if err == nil {
-		var totalNet NativeNetMetric
-		for _, iface := range netMap {
-			totalNet.BytesRecv += iface.BytesRecv
-			totalNet.BytesSent += iface.BytesSent
-			totalNet.PacketsRecv += iface.PacketsRecv
-			totalNet.PacketsSent += iface.PacketsSent
-		}
-
-		if lastNetDiskTime.IsZero() {
-			lastNetStats = totalNet
-		} else {
-			metrics.InBytesPerSec = float64(totalNet.BytesRecv-lastNetStats.BytesRecv) / elapsed
-			metrics.OutBytesPerSec = float64(totalNet.BytesSent-lastNetStats.BytesSent) / elapsed
-			metrics.InPacketsPerSec = float64(totalNet.PacketsRecv-lastNetStats.PacketsRecv) / elapsed
-			metrics.OutPacketsPerSec = float64(totalNet.PacketsSent-lastNetStats.PacketsSent) / elapsed
-		}
-		lastNetStats = totalNet
+	if diskErr != nil {
+		diskMap = nil
 	}
-
-	// Native Disk Metrics
-	diskMap, err := GetNativeDiskMetrics()
-	if err == nil {
-		var totalDisk NativeDiskMetric
-		for _, d := range diskMap {
-			totalDisk.ReadBytes += d.ReadBytes
-			totalDisk.WriteBytes += d.WriteBytes
-			totalDisk.ReadOps += d.ReadOps
-			totalDisk.WriteOps += d.WriteOps
-		}
-
-		if !lastNetDiskTime.IsZero() {
-			metrics.ReadKBytesPerSec = float64(totalDisk.ReadBytes-lastDiskStats.ReadBytes) / elapsed / 1024
-			metrics.WriteKBytesPerSec = float64(totalDisk.WriteBytes-lastDiskStats.WriteBytes) / elapsed / 1024
-			metrics.ReadOpsPerSec = float64(totalDisk.ReadOps-lastDiskStats.ReadOps) / elapsed
-			metrics.WriteOpsPerSec = float64(totalDisk.WriteOps-lastDiskStats.WriteOps) / elapsed
-		}
-		lastDiskStats = totalDisk
-	}
-
+	metrics := netDiskRates(netMap, previousNetworkDevices, diskMap, previousDiskDevices, elapsed)
+	previousNetworkDevices, previousDiskDevices = netMap, diskMap
 	lastNetDiskTime = now
 	return metrics
 }
@@ -639,6 +732,7 @@ func collectMetrics(done chan struct{}, cpumetricsChan chan CPUMetrics, gpumetri
 
 		sampleDuration := max(updateInterval, 100)
 
+		setFullTempList(wantAllTemps())
 		m := normalizeSocMetricsPower(sampleSocMetrics(sampleDuration / 2))
 
 		thermalLevel := getThermalStateLevel()
@@ -710,6 +804,21 @@ func collectMetrics(done chan struct{}, cpumetricsChan chan CPUMetrics, gpumetri
 	}
 }
 
+// tempSensorChild caches a per-sensor child gauge so a tick does not build a
+// prometheus.Labels map and re-hash the label values for every sensor (281
+// sensors on an M5 Max Mac Studio). seen is the last generation the sensor was
+// reported in; children not seen in the current one are deleted.
+type tempSensorChild struct {
+	gauge prometheus.Gauge
+	seen  uint64
+}
+
+// Updated by the single metrics sampling loop; GaugeVec itself is concurrent-safe.
+var (
+	tempSensorChildren   = map[[2]string]*tempSensorChild{}
+	tempSensorGeneration uint64
+)
+
 func updatePrometheusSensors(fans []FanInfo, sensors []TempSensor) {
 	for _, fan := range fans {
 		if fan.TachReadable {
@@ -718,9 +827,31 @@ func updatePrometheusSensors(fans []FanInfo, sensors []TempSensor) {
 			fanRPM.With(prometheus.Labels{"fan_id": fmt.Sprintf("%d", fan.ID), "fan_name": fan.Name}).Set(-1)
 		}
 	}
+	tempSensorGeneration++
 	for _, sensor := range sensors {
-		tempSensorGauge.With(prometheus.Labels{"key": sensor.Key, "name": sensor.Name}).Set(sensor.Value)
+		id := [2]string{sensor.Key, sensor.Name}
+		child := tempSensorChildren[id]
+		if child == nil {
+			child = &tempSensorChild{gauge: tempSensorGauge.WithLabelValues(sensor.Key, sensor.Name)}
+			tempSensorChildren[id] = child
+		}
+		child.gauge.Set(sensor.Value)
+		child.seen = tempSensorGeneration
 	}
+	for id, child := range tempSensorChildren {
+		if child.seen != tempSensorGeneration {
+			tempSensorGauge.DeleteLabelValues(id[0], id[1])
+			delete(tempSensorChildren, id)
+		}
+	}
+}
+
+// wantAllTemps reports whether the TUI needs the full temperature sensor list:
+// the fan layout shows it and Prometheus exports it. Every other layout shows
+// only the CPU and GPU averages, so the per-sensor SMC reads can be skipped.
+// Headless mode samples elsewhere and keeps the C default (full list).
+func wantAllTemps() bool {
+	return currentConfig.DefaultLayout == LayoutFan || prometheusPort != "" || menubar
 }
 
 func shouldCollectPorts() bool {

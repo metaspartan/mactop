@@ -214,7 +214,8 @@ Prometheus 指标: %s
 --bg: 设置 UI 背景色
 --pid: 监控指定的 PID (--pid 1234)
 --fan-control: 启用交互式风扇控制 (修改 SMC 状态)*
---menubar: 作为 macOS 菜单栏组件运行 (无 TUI 终端界面)
+--menubar: 作为 macOS 菜单栏组件运行
+--no-tui: 配合 --menubar 或 --overlay：不启动终端界面运行（不需要终端）
 
 自定义主题：请在 $XDG_CONFIG_HOME/mactop 或 ~/.mactop 中创建 theme.json 配置文件进行自定义着色
 """
@@ -238,11 +239,11 @@ Menu_TFLOPs = "TFLOPs:"
 Menu_RAM = "内存:"
 Menu_Swap = "交换:"
 Menu_DRAMBW = "内存带宽:"
-Menu_Network = "网络:"
 Menu_RDMA = "RDMA:"
-Menu_Disk = "磁盘:"
 Menu_Total = "总计:"
 Menu_System = "系统:"
+Menu_SoCOther = "SoC 其他:"
+Menu_Keyboard = "键盘"
 Menu_Thermal = "散热状态:"
 Menu_Settings = "设置..."
 Menu_OpenGitHub = "打开GitHub信息..."
@@ -256,6 +257,7 @@ Menu_NETWORK = "网络"
 Menu_DISK = "磁盘"
 Menu_POWER = "功耗"
 Menu_HISTORY = "历史记录"
+Menu_PROCESSES = "进程"
 Menu_FANS = "风扇"
 
 CLI_HelpText = """
@@ -277,7 +279,8 @@ CLI_HelpText = """
       --unit-disk <unit>    磁盘单位：auto, byte, kb, mb, gb（默认：auto）
       --unit-temp <unit>    温度单位：celsius, fahrenheit（默认：celsius）
       --pid <pid>         监控指定 PID 的进程
-      --menubar           作为 macOS 菜单栏项目运行（无 TUI）
+      --menubar           作为 macOS 菜单栏项目运行
+      --no-tui            配合 --menubar 或 --overlay：不启动终端界面运行（不需要终端）
       --overlay           在所有应用之上显示浮动 HUD 窗口
       --overlay-sections  逗号分隔的可见区块（例如 cpu,gpu,memory,power）
       --overlay-opacity   overlay 窗口透明度，0.15-1.0（默认：0.88）
@@ -355,20 +358,36 @@ TUI_KillPIDTitle = " 确认结束 PID %d "
 
 Menu_Tooltip = "mactop — Apple Silicon 监视器"
 Menu_SettingsTitle = "mactop 菜单栏设置"
+Menu_SectionItems = "菜单栏项目"
+Menu_SectionSize = "大小与间距"
 Menu_ShowCPUBar = "显示 CPU 条"
 Menu_ShowGPUBar = "显示 GPU 条"
 Menu_ShowANEBar = "显示 ANE 条"
 Menu_ShowMemoryBar = "显示内存条"
 Menu_ShowWattageInMenuBar = "在菜单栏显示瓦数"
 Menu_ShowPercentages = "显示百分比"
-Menu_StatusBarWidth = "状态栏宽度:"
-Menu_StatusBarHeight = "状态栏高度:"
+Menu_ItemSpacing = "项目间距："
 Menu_BarFontSize = "条形字体大小:"
 Menu_WattageFontSize = "功耗字体大小:"
+Menu_HistoryMinutes = "历史长度（分钟）："
 Menu_Colors = "颜色:"
 Menu_LabelText = "标签文字"
+Menu_UseSystemColors = "使用系统颜色"
+Menu_ColorGraphs = "面板中使用彩色图表"
+Menu_Effective = "有效："
+Menu_Frequency = "频率："
+Menu_ShowEffectiveUsage = "显示 CPU/GPU 有效使用率"
+Menu_ShowCPUCores = "显示 CPU 核心"
+Menu_ShowTempFans = "显示温度和风扇"
+Menu_EffectiveUsageHint = "使用率 × 当前频率 / 最高频率"
+Menu_GPUArea = "以面积绘制 GPU 条"
+Menu_GPUAreaHint = "宽度为使用率，高度为当前频率 / 最高频率"
 Menu_BarOrder = "栏目排列顺序："
-Menu_DiskRate = "读 %.0f KB/s  写 %.0f KB/s"
+Menu_Read = "读取："
+Menu_Free = "可用:"
+Menu_Write = "写入："
+Menu_Download = "下载："
+Menu_Upload = "上传："
 Menu_FanItem = "风扇 %d"
 
 Overlay_DRAM = "DRAM"

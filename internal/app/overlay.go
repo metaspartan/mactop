@@ -436,7 +436,9 @@ func startOverlayProcess() error {
 
 	// Wait for worker in background
 	go func() {
-		cmd.Wait()
+		if workerQuitEndsProcess(false, cmd.Wait()) {
+			exitWithoutTUI()
+		}
 	}()
 
 	return nil

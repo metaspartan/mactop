@@ -214,6 +214,7 @@ Interwał odświeżania: %dms
 --pid: Monitoruj konkretny PID (--pid 1234)
 --fan-control: Interaktywne sterowanie wentylatorami (SMC)*
 --menubar: Tryb paska menu macOS
+--no-tui: Z --menubar lub --overlay: uruchom bez interfejsu terminala (terminal nie jest potrzebny)
 
 Plik motywu: utwórz theme.json w $XDG_CONFIG_HOME/mactop lub ~/.mactop dla niestandardowych kolorów.
 """
@@ -237,11 +238,11 @@ Menu_TFLOPs = "TFLOPs:"
 Menu_RAM = "RAM:"
 Menu_Swap = "Swap:"
 Menu_DRAMBW = "Przepust. DRAM:"
-Menu_Network = "Sieć:"
 Menu_RDMA = "RDMA:"
-Menu_Disk = "Dysk:"
 Menu_Total = "Razem:"
 Menu_System = "System:"
+Menu_SoCOther = "SoC, reszta:"
+Menu_Keyboard = "Klawiatura"
 Menu_Thermal = "Termiczny:"
 Menu_Settings = "Ustawienia..."
 Menu_OpenGitHub = "Otwórz info GitHub..."
@@ -255,6 +256,7 @@ Menu_NETWORK = "SIEĆ"
 Menu_DISK = "DYSK"
 Menu_POWER = "MOC"
 Menu_HISTORY = "HISTORIA"
+Menu_PROCESSES = "PROCESY"
 Menu_FANS = "WENTYLATORY"
 
 CLI_HelpText = """
@@ -276,7 +278,8 @@ Opcje:
       --unit-disk <jedn>    Jednostka dysku: auto, byte, kb, mb, gb (domyślnie: auto)
       --unit-temp <jedn>    Jednostka temperatury: celsius, fahrenheit (domyślnie: celsius)
       --pid <pid>         Monitoruj konkretny proces po PID
-      --menubar           Uruchom jako element paska menu macOS (bez TUI)
+      --menubar           Uruchom jako element paska menu macOS
+      --no-tui            Z --menubar lub --overlay: uruchom bez interfejsu terminala (terminal nie jest potrzebny)
       --overlay           Pokaż pływające okno HUD nad wszystkimi aplikacjami
       --overlay-sections  Widoczne sekcje oddzielone przecinkami (np. cpu,gpu,memory,power)
       --overlay-opacity   Przezroczystość okna overlay, 0.15-1.0 (domyślnie: 0.88)
@@ -354,20 +357,36 @@ TUI_KillPIDTitle = " POTWIERDŹ ZAKOŃCZENIE PID %d "
 
 Menu_Tooltip = "mactop — Monitor Apple Silicon"
 Menu_SettingsTitle = "Ustawienia paska menu mactop"
+Menu_SectionItems = "Elementy paska menu"
+Menu_SectionSize = "Rozmiar i odstępy"
 Menu_ShowCPUBar = "Pokaż pasek CPU"
 Menu_ShowGPUBar = "Pokaż pasek GPU"
 Menu_ShowANEBar = "Pokaż pasek ANE"
 Menu_ShowMemoryBar = "Pokaż pasek pamięci"
 Menu_ShowWattageInMenuBar = "Pokaż moc w pasku menu"
 Menu_ShowPercentages = "Pokaż procenty"
-Menu_StatusBarWidth = "Szerokość paska stanu:"
-Menu_StatusBarHeight = "Wysokość paska stanu:"
+Menu_ItemSpacing = "Odstęp między elementami:"
 Menu_BarFontSize = "Rozmiar czcionki paska:"
 Menu_WattageFontSize = "Rozmiar czcionki mocy:"
+Menu_HistoryMinutes = "Długość historii (minuty):"
 Menu_Colors = "Kolory:"
 Menu_LabelText = "Tekst etykiety"
+Menu_UseSystemColors = "Użyj kolorów systemowych"
+Menu_ColorGraphs = "Kolorowe wykresy w panelu"
+Menu_Effective = "Efektywne:"
+Menu_Frequency = "Częstotliwość:"
+Menu_ShowEffectiveUsage = "Pokaż efektywne użycie CPU/GPU"
+Menu_ShowCPUCores = "Pokaż rdzenie CPU"
+Menu_ShowTempFans = "Pokaż temperaturę i wentylatory"
+Menu_EffectiveUsageHint = "Użycie skalowane częstotliwością bieżącą / maksymalną"
+Menu_GPUArea = "Rysuj pasek GPU jako pole"
+Menu_GPUAreaHint = "Szerokość to użycie, wysokość to częstotliwość bieżąca / maksymalna"
 Menu_BarOrder = "Kolejność pasków:"
-Menu_DiskRate = "O %.0f KB/s  Z %.0f KB/s"
+Menu_Read = "Odczyt:"
+Menu_Free = "Wolne:"
+Menu_Write = "Zapis:"
+Menu_Download = "Pobieranie:"
+Menu_Upload = "Wysyłanie:"
 Menu_FanItem = "Wentylator %d"
 
 Overlay_DRAM = "DRAM"

@@ -26,14 +26,14 @@ func init() {
 }
 
 var (
-	version                                                     = "v2.1.6"
+	version                                                     = "v2.1.7"
 	cpuGauge, gpuGauge, memoryGauge, aneGauge                   *w.Gauge
 	mainBlock                                                   *ui.Block
 	modelText, PowerChart, NetworkInfo, helpText, infoParagraph *w.Paragraph
 	tbInfoParagraph                                             *w.Paragraph
 	fanStatusPanel, fanTempPanel, fanControlPanel               *w.Paragraph
 	grid                                                        *ui.Grid
-	processList                                                 *w.List
+	processList                                                 *stickyHeaderList
 	// Search state
 	searchMode        bool
 	searchText        string
@@ -71,6 +71,7 @@ var (
 	// max updates in aneUtilizationPercent) — atomics to avoid a data race.
 	maxANEBWSeenBits                       atomic.Uint64 // float64 bits; monotonic session max
 	aneBWModeLatched                       atomic.Bool
+	aneWattsSeen                           atomic.Bool // ANE power has read above zero this session
 	aneResidencyLatched                    atomic.Bool // M5-class: ANEActive (PMP residency) seen this session
 	aneUsageHistory                        = make([]float64, 100)
 	aneCluster0History, aneCluster1History = make([]float64, 100), make([]float64, 100)
@@ -122,6 +123,7 @@ var (
 	headlessCount    int
 	headlessFormat   string
 	menubar          bool    // Run as menu bar status item
+	noTUI            bool    // With menubar/overlay: run them without the terminal UI
 	filterPID        int     // Monitor a specific process by PID (0 = all)
 	cliFgColor       string  // Foreground color from --foreground flag (used for = assignments)
 	cliBgColor       string  // Background color from --bg flag

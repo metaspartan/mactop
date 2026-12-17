@@ -37,6 +37,12 @@ func pmpIsAmccDcsBwChannel(sub, chn string) bool {
 	return withCStrings(sub, chn, func(a, b *C.char) C.bool { return C.isAmccDcsBwChannel(a, b) })
 }
 
+func pmpAmccDcsBwDirection(chn string) int {
+	c := C.CString(chn)
+	defer C.free(unsafe.Pointer(c))
+	return int(C.amccDcsBwDirection(c))
+}
+
 func pmpAneBwKind(chn string) int {
 	c := C.CString(chn)
 	defer C.free(unsafe.Pointer(c))
@@ -55,6 +61,14 @@ func pmpBinWeightedAverage(bins []float64, residency []int64, skipLowest bool) f
 	}
 	return float64(C.binWeightedAverage((*C.double)(unsafe.Pointer(&bins[0])),
 		(*C.int64_t)(unsafe.Pointer(&residency[0])), C.int(len(bins)), C.bool(skipLowest)))
+}
+
+func pmpPowerBinCentreAverage(bins []float64, residency []int64) float64 {
+	if len(bins) == 0 {
+		return 0
+	}
+	return float64(C.powerBinCentreAverage((*C.double)(unsafe.Pointer(&bins[0])),
+		(*C.int64_t)(unsafe.Pointer(&residency[0])), C.int(len(bins))))
 }
 
 type pmpRecord struct {

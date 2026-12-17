@@ -113,3 +113,57 @@ func TestTotalPowerChartSteadyStateIsUnchanged(t *testing.T) {
 		t.Errorf("flat load maps to %.2f, want the unchanged %.2f of 8", got, want)
 	}
 }
+
+func setupPowerUsageParagraph(t *testing.T) {
+	t.Helper()
+	i18n.Init("en")
+	original := PowerChart
+	PowerChart = w.NewParagraph()
+	t.Cleanup(func() { PowerChart = original })
+}
+
+func TestPowerUsageChartDoesNotShowANEBandwidthAsPower(t *testing.T) {
+	tests := []struct {
+		name   string
+		layout string
+		marker string
+	}{
+		{"default", LayoutDefault, "ANE: N/A"},
+		{"compact", LayoutTiny, "A:N/A"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			resetANETestState(t)
+			setupPowerUsageParagraph(t)
+			originalLayout := currentConfig.DefaultLayout
+			t.Cleanup(func() { currentConfig.DefaultLayout = originalLayout })
+			currentConfig.DefaultLayout = tt.layout
+
+			metrics := CPUMetrics{CPUW: 1, GPUW: 2, ANEBW: 3.4, DRAMW: 0.5, SystemW: 7, PackageW: 8}
+			updatePowerChartText(metrics, "Nominal")
+
+			if strings.Contains(PowerChart.Text, "GB/s") {
+				t.Fatalf("power chart must not render bandwidth units as power: %q", PowerChart.Text)
+			}
+			if !strings.Contains(PowerChart.Text, tt.marker) {
+				t.Fatalf("power chart must mark unavailable ANE power as N/A: %q", PowerChart.Text)
+			}
+		})
+	}
+}
+
+func TestPowerUsageChartKeepsANEWattsWhenAvailable(t *testing.T) {
+	resetANETestState(t)
+	setupPowerUsageParagraph(t)
+	originalLayout := currentConfig.DefaultLayout
+	t.Cleanup(func() { currentConfig.DefaultLayout = originalLayout })
+	currentConfig.DefaultLayout = LayoutDefault
+
+	metrics := CPUMetrics{CPUW: 1, GPUW: 2, ANEW: 1.25, ANEBW: 3.4, DRAMW: 0.5, SystemW: 7, PackageW: 8}
+	updatePowerChartText(metrics, "Nominal")
+
+	if !strings.Contains(PowerChart.Text, "ANE: 1.25 W") {
+		t.Fatalf("power chart must keep working ANE watts: %q", PowerChart.Text)
+	}
+}

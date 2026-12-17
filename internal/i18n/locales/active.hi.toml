@@ -214,6 +214,7 @@ Prometheus मेट्रिक्स: %s
 --pid: विशिष्ट PID मॉनिटर करें (--pid 1234)
 --fan-control: इंटरैक्टिव पंखा नियंत्रण (SMC)*
 --menubar: macOS मेनू बार मोड
+--no-tui: --menubar या --overlay के साथ: टर्मिनल UI के बिना चलाएँ (टर्मिनल की आवश्यकता नहीं)
 
 थीम फ़ाइल: कस्टम रंगों के लिए $XDG_CONFIG_HOME/mactop या ~/.mactop में theme.json बनाएँ।
 """
@@ -237,11 +238,11 @@ Menu_TFLOPs = "TFLOPs:"
 Menu_RAM = "RAM:"
 Menu_Swap = "Swap:"
 Menu_DRAMBW = "DRAM BW:"
-Menu_Network = "नेटवर्क:"
 Menu_RDMA = "RDMA:"
-Menu_Disk = "डिस्क:"
 Menu_Total = "कुल:"
 Menu_System = "सिस्टम:"
+Menu_SoCOther = "SoC अन्य:"
+Menu_Keyboard = "कीबोर्ड"
 Menu_Thermal = "थर्मल:"
 Menu_Settings = "सेटिंग्स..."
 Menu_OpenGitHub = "GitHub जानकारी खोलें..."
@@ -255,6 +256,7 @@ Menu_NETWORK = "नेटवर्क"
 Menu_DISK = "डिस्क"
 Menu_POWER = "पावर"
 Menu_HISTORY = "इतिहास"
+Menu_PROCESSES = "प्रोसेस"
 Menu_FANS = "पंखे"
 
 CLI_HelpText = """
@@ -276,7 +278,8 @@ CLI_HelpText = """
       --unit-disk <इकाई>    डिस्क इकाई: auto, byte, kb, mb, gb (डिफ़ॉल्ट: auto)
       --unit-temp <इकाई>    तापमान इकाई: celsius, fahrenheit (डिफ़ॉल्ट: celsius)
       --pid <pid>         PID द्वारा विशिष्ट प्रोसेस मॉनिटर करें
-      --menubar           macOS मेनू बार आइटम के रूप में चलाएँ (TUI नहीं)
+      --menubar           macOS मेनू बार आइटम के रूप में चलाएँ
+      --no-tui            --menubar या --overlay के साथ: टर्मिनल UI के बिना चलाएँ (टर्मिनल की आवश्यकता नहीं)
       --overlay           सभी ऐप्स के ऊपर फ़्लोटिंग HUD विंडो दिखाएँ
       --overlay-sections  अल्पविराम से अलग दिखाई देने वाले अनुभाग (जैसे cpu,gpu,memory,power)
       --overlay-opacity   Overlay विंडो अपारदर्शिता, 0.15-1.0 (डिफ़ॉल्ट: 0.88)
@@ -354,20 +357,36 @@ TUI_KillPIDTitle = " PID %d समाप्ति की पुष्टि क�
 
 Menu_Tooltip = "mactop — Apple Silicon मॉनिटर"
 Menu_SettingsTitle = "mactop मेनू बार सेटिंग्स"
+Menu_SectionItems = "मेनू बार आइटम"
+Menu_SectionSize = "आकार और दूरी"
 Menu_ShowCPUBar = "CPU बार दिखाएँ"
 Menu_ShowGPUBar = "GPU बार दिखाएँ"
 Menu_ShowANEBar = "ANE बार दिखाएँ"
 Menu_ShowMemoryBar = "मेमोरी बार दिखाएँ"
 Menu_ShowWattageInMenuBar = "मेनू बार में वॉटेज दिखाएँ"
 Menu_ShowPercentages = "प्रतिशत दिखाएँ"
-Menu_StatusBarWidth = "स्टेटस बार चौड़ाई:"
-Menu_StatusBarHeight = "स्टेटस बार ऊँचाई:"
+Menu_ItemSpacing = "आइटम के बीच दूरी:"
 Menu_BarFontSize = "बार फ़ॉन्ट आकार:"
 Menu_WattageFontSize = "वॉटेज फ़ॉन्ट आकार:"
+Menu_HistoryMinutes = "इतिहास की अवधि (मिनट):"
 Menu_Colors = "रंग:"
 Menu_LabelText = "लेबल टेक्स्ट"
+Menu_UseSystemColors = "सिस्टम रंगों का उपयोग करें"
+Menu_ColorGraphs = "पैनल में रंगीन ग्राफ़"
+Menu_Effective = "प्रभावी:"
+Menu_Frequency = "आवृत्ति:"
+Menu_ShowEffectiveUsage = "प्रभावी CPU/GPU उपयोग दिखाएँ"
+Menu_ShowCPUCores = "CPU कोर दिखाएँ"
+Menu_ShowTempFans = "तापमान और पंखे दिखाएँ"
+Menu_EffectiveUsageHint = "वर्तमान / अधिकतम आवृत्ति के अनुपात में उपयोग"
+Menu_GPUArea = "GPU बार को क्षेत्र के रूप में बनाएँ"
+Menu_GPUAreaHint = "चौड़ाई उपयोग है, ऊँचाई वर्तमान / अधिकतम आवृत्ति है"
 Menu_BarOrder = "बार आइटम क्रम:"
-Menu_DiskRate = "पढ़ %.0f KB/s  लिख %.0f KB/s"
+Menu_Read = "पठन:"
+Menu_Free = "खाली:"
+Menu_Write = "लेखन:"
+Menu_Download = "डाउनलोड:"
+Menu_Upload = "अपलोड:"
 Menu_FanItem = "पंखा %d"
 
 Overlay_DRAM = "DRAM"

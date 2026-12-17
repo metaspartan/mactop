@@ -214,6 +214,7 @@ Güncelleme Aralığı: %dms
 --pid: Belirli bir PID'yi izle (--pid 1234)
 --fan-control: Etkileşimli fan kontrolü (SMC)*
 --menubar: macOS menü çubuğu modu
+--no-tui: --menubar veya --overlay ile: terminal arayüzü olmadan çalıştır (terminal gerekmez)
 
 Tema dosyası: özel renkler için $XDG_CONFIG_HOME/mactop veya ~/.mactop içinde theme.json oluşturun.
 """
@@ -237,11 +238,11 @@ Menu_TFLOPs = "TFLOPs:"
 Menu_RAM = "RAM:"
 Menu_Swap = "Swap:"
 Menu_DRAMBW = "DRAM BG:"
-Menu_Network = "Ağ:"
 Menu_RDMA = "RDMA:"
-Menu_Disk = "Disk:"
 Menu_Total = "Toplam:"
 Menu_System = "Sistem:"
+Menu_SoCOther = "SoC Diğer:"
+Menu_Keyboard = "Klavye"
 Menu_Thermal = "Termal:"
 Menu_Settings = "Ayarlar..."
 Menu_OpenGitHub = "GitHub Bilgisini Aç..."
@@ -255,6 +256,7 @@ Menu_NETWORK = "AĞ"
 Menu_DISK = "DİSK"
 Menu_POWER = "GÜÇ"
 Menu_HISTORY = "GEÇMİŞ"
+Menu_PROCESSES = "İŞLEMLER"
 Menu_FANS = "FANLAR"
 
 CLI_HelpText = """
@@ -276,7 +278,8 @@ Seçenekler:
       --unit-disk <birim>    Disk birimi: auto, byte, kb, mb, gb (varsayılan: auto)
       --unit-temp <birim>    Sıcaklık birimi: celsius, fahrenheit (varsayılan: celsius)
       --pid <pid>         Belirli bir işlemi PID ile izle
-      --menubar           macOS menü çubuğu öğesi olarak çalıştır (TUI yok)
+      --menubar           macOS menü çubuğu öğesi olarak çalıştır
+      --no-tui            --menubar veya --overlay ile: terminal arayüzü olmadan çalıştır (terminal gerekmez)
       --overlay           Tüm uygulamaların üstünde kayan HUD penceresi göster
       --overlay-sections  Virgülle ayrılmış görünür bölümler (ör. cpu,gpu,memory,power)
       --overlay-opacity   Overlay pencere opaklığı, 0.15-1.0 (varsayılan: 0.88)
@@ -354,20 +357,36 @@ TUI_KillPIDTitle = " PID %d SONLANDIRMAYI ONAYLA "
 
 Menu_Tooltip = "mactop — Apple Silicon İzleyici"
 Menu_SettingsTitle = "mactop Menü Çubuğu Ayarları"
+Menu_SectionItems = "Menü Çubuğu Öğeleri"
+Menu_SectionSize = "Boyut ve Aralık"
 Menu_ShowCPUBar = "CPU Çubuğunu Göster"
 Menu_ShowGPUBar = "GPU Çubuğunu Göster"
 Menu_ShowANEBar = "ANE Çubuğunu Göster"
 Menu_ShowMemoryBar = "Bellek Çubuğunu Göster"
 Menu_ShowWattageInMenuBar = "Menü Çubuğunda Watt Göster"
 Menu_ShowPercentages = "Yüzdeleri Göster"
-Menu_StatusBarWidth = "Durum Çubuğu Genişliği:"
-Menu_StatusBarHeight = "Durum Çubuğu Yüksekliği:"
+Menu_ItemSpacing = "Öğe Aralığı:"
 Menu_BarFontSize = "Çubuk Yazı Boyutu:"
 Menu_WattageFontSize = "Watt Yazı Boyutu:"
+Menu_HistoryMinutes = "Geçmiş Uzunluğu (dakika):"
 Menu_Colors = "Renkler:"
 Menu_LabelText = "Etiket Metni"
+Menu_UseSystemColors = "Sistem Renklerini Kullan"
+Menu_ColorGraphs = "Panelde Renkli Grafikler"
+Menu_Effective = "Efektif:"
+Menu_Frequency = "Frekans:"
+Menu_ShowEffectiveUsage = "Efektif CPU/GPU Kullanımını Göster"
+Menu_ShowCPUCores = "CPU Çekirdeklerini Göster"
+Menu_ShowTempFans = "Sıcaklık ve Fanları Göster"
+Menu_EffectiveUsageHint = "Kullanım, mevcut / maksimum frekansla ölçeklenir"
+Menu_GPUArea = "GPU Çubuğunu Alan Olarak Çiz"
+Menu_GPUAreaHint = "Genişlik kullanım, yükseklik mevcut / maksimum frekanstır"
 Menu_BarOrder = "Çubuk Sırası:"
-Menu_DiskRate = "O %.0f KB/s  Y %.0f KB/s"
+Menu_Read = "Okuma:"
+Menu_Free = "Boş:"
+Menu_Write = "Yazma:"
+Menu_Download = "İndirme:"
+Menu_Upload = "Yükleme:"
 Menu_FanItem = "Fan %d"
 
 Overlay_DRAM = "DRAM"

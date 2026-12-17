@@ -242,15 +242,17 @@ func TestSafeFloat64At(t *testing.T) {
 
 func resetANETestState(t *testing.T) {
 	t.Helper()
-	origMax, origLatch, origResidency := maxANEBWSeenBits.Load(), aneBWModeLatched.Load(), aneResidencyLatched.Load()
+	origMax, origLatch, origResidency, origWatts := maxANEBWSeenBits.Load(), aneBWModeLatched.Load(), aneResidencyLatched.Load(), aneWattsSeen.Load()
 	t.Cleanup(func() {
 		maxANEBWSeenBits.Store(origMax)
 		aneBWModeLatched.Store(origLatch)
 		aneResidencyLatched.Store(origResidency)
+		aneWattsSeen.Store(origWatts)
 	})
 	maxANEBWSeenBits.Store(0)
 	aneBWModeLatched.Store(false)
 	aneResidencyLatched.Store(false)
+	aneWattsSeen.Store(false)
 }
 
 func TestANEUtilizationAndLabelMode(t *testing.T) {
@@ -275,6 +277,9 @@ func TestANEUtilizationAndLabelMode(t *testing.T) {
 	}
 
 	// 3. Dead energy counter, traffic flowing (macOS 27): BW estimate + latch.
+	// That is another machine than the one of steps 1 and 2: a session that
+	// has seen ANE power stays with power.
+	aneWattsSeen.Store(false)
 	bw := CPUMetrics{ANEBW: 2.0}
 	if got := aneUtilizationPercent(bw); got != 50.0 { // ref floor 4.0
 		t.Fatalf("bw path: got %v, want 50", got)
@@ -430,7 +435,8 @@ func TestANERefHysteresis(t *testing.T) {
 }
 
 // TestANEResidencyTier covers the PMP state-residency utilization source
-// (macOS 27/M5), which outranks both estimates.
+// (macOS 27/M5), which outranks the bandwidth estimate and gives way to
+// power wherever the engine's power is reported.
 func TestANEResidencyTier(t *testing.T) {
 	resetANETestState(t)
 
@@ -448,15 +454,50 @@ func TestANEResidencyTier(t *testing.T) {
 		t.Fatal("residency tier must latch the residency flag")
 	}
 
-	// Residency WITH working watts: residency still preferred for the percent,
-	// but the label stays in watts form (no latch).
+	// Residency WITH working watts: the percent follows power (W/8), since
+	// residency only says the engine is awake, and the label stays in watts
+	// form (no latch).
 	resetANETestState(t)
 	both := CPUMetrics{ANEActive: 40, ANEW: 1.0}
-	if got := aneUtilizationPercent(both); got != 40 {
-		t.Fatalf("residency+power: got %v, want 40", got)
+	if got := aneUtilizationPercent(both); got != 12.5 {
+		t.Fatalf("residency+power: got %v, want 12.5", got)
 	}
 	if aneBWModeLatched.Load() || aneBWLabelMode(both) {
 		t.Fatal("working watts must keep the wattage label even with residency")
+	}
+	// The floor is held for seconds after a job ends. With power known to
+	// be reported, an engine drawing nothing reads 0%, in watts form.
+	held := CPUMetrics{ANEActive: 100, ANEBW: 8.0}
+	if got := aneUtilizationPercent(held); got != 0 {
+		t.Fatalf("floor held after the job: got %v, want 0", got)
+	}
+	if aneBWLabelMode(held) {
+		t.Fatal("an idle engine with reported power must keep the wattage label")
+	}
+}
+
+func TestSuperCoreSensorGroup(t *testing.T) {
+	m5max := SystemInfo{CoreCount: 18, PCoreCount: 12, SCoreCount: 6}
+	for key, want := range map[string]string{
+		"Tp00": "CPU S-Core", "Tp1g": "CPU S-Core",
+		"Tm00": "CPU P-Core",
+		"Ts0P": "Other", "Tf06": "Other",
+		"Tg08": "", "TN00": "", "TD00": "", "TP0b": "",
+	} {
+		if got := superCoreSensorGroup(key, m5max); got != want {
+			t.Errorf("M5 Max, %s: got %q, want %q", key, got, want)
+		}
+	}
+	// Chips without both kinds of core keep the table.
+	for _, sysInfo := range []SystemInfo{
+		{CoreCount: 10, ECoreCount: 4, PCoreCount: 6},
+		{CoreCount: 10, ECoreCount: 4, SCoreCount: 6},
+	} {
+		for _, key := range []string{"Tp00", "Tm00", "Ts00", "Tf04"} {
+			if got := superCoreSensorGroup(key, sysInfo); got != "" {
+				t.Errorf("%+v, %s: got %q, want \"\"", sysInfo, key, got)
+			}
+		}
 	}
 }
 
@@ -576,6 +617,7 @@ func TestANEGaugeInnerLabel(t *testing.T) {
 // because ANEW is provably 0 on this fallback path. Both layouts must surface
 // the powered/idle word with no wattage or percentage.
 func TestANEPowerStateChartTitle(t *testing.T) {
+	resetANETestState(t)
 	powered := CPUMetrics{ANEPowered: true, ANEActive: 100, ANEW: 0}
 	util := aneUtilizationPercent(powered)
 
@@ -620,6 +662,7 @@ func TestANEPowerStateChartTitle(t *testing.T) {
 // residency channel the dual path must NOT be taken — otherwise the chart
 // plots power-state duty while the gauge shows residency %.
 func TestANEDualClusterChartGatesOnPowerStateTier(t *testing.T) {
+	resetANETestState(t)
 	// Multi-die metrics with a working PMP residency channel: ANEPowered is
 	// false, so the dual-cluster power-state path must be skipped.
 	twoClustersPMP := CPUMetrics{
@@ -681,6 +724,7 @@ func TestANECompactGaugePowerStateTitle(t *testing.T) {
 // ON/idle wording (aneOnOffLabel), matching the main gauge and single-series
 // chart — not the powered/idle or percentage wording.
 func TestANEExclaveDualClusterLabels(t *testing.T) {
+	resetANETestState(t)
 	m := CPUMetrics{ANEExclave: true, ANEClusterActive: []float64{100, 0}, ANEClusterCount: 2}
 	mode := aneClusterLabelModeFor(m)
 	if mode != aneClusterLabelExclave {
@@ -714,5 +758,61 @@ func TestANEExclaveDualClusterLabels(t *testing.T) {
 	}
 	if got := formatDualANEClusterStatus(100, 0, pmode); got != "ANE0 powered, ANE1 idle" {
 		t.Fatalf("powered status: got %q, want %q", got, "ANE0 powered, ANE1 idle")
+	}
+}
+
+func TestANEWattsOverrideExclavePowerState(t *testing.T) {
+	resetANETestState(t)
+
+	active := CPUMetrics{
+		ANEExclave:       true,
+		ANEPowered:       true,
+		ANEActive:        100,
+		ANEW:             2.0,
+		ANEClusterCount:  2,
+		ANEClusterActive: []float64{100, 0},
+	}
+	util := aneUtilizationPercent(active)
+	if util != 25.0 {
+		t.Fatalf("exclave with watts util: got %v, want 25", util)
+	}
+	if !aneWattsSeen.Load() {
+		t.Fatal("expected aneWattsSeen to latch when ANEW > 0")
+	}
+	bwMode := aneBWLabelMode(active)
+	if bwMode {
+		t.Fatal("power-reporting exclave must not enter bwMode")
+	}
+	if got := aneGaugeInnerLabel(active, util, bwMode); got != "" {
+		t.Fatalf("exclave with watts inner label: got %q, want empty", got)
+	}
+	if got := aneGaugeTitle(active, util, 0, bwMode); strings.Contains(got, "ON") || !strings.Contains(got, "2.00") {
+		t.Fatalf("exclave with watts gauge title: got %q", got)
+	}
+	if got := aneChartTitle(active, util, util, active.ANEW, 0, bwMode, true); strings.Contains(got, "ON") || !strings.Contains(got, "2.00") {
+		t.Fatalf("exclave with watts chart title: got %q", got)
+	}
+	if shouldRenderDualANEClusters(active) {
+		t.Fatal("exclave with watts must not render power-state dual clusters")
+	}
+	if renderPowerStateANEChart(active, util, active.ANEW, 0, bwMode, 100) {
+		t.Fatal("renderPowerStateANEChart must return false when ANE power tier is active")
+	}
+
+	idle := CPUMetrics{
+		ANEExclave: true,
+		ANEPowered: true,
+		ANEActive:  100,
+		ANEW:       0,
+	}
+	idleUtil := aneUtilizationPercent(idle)
+	if idleUtil != 0 {
+		t.Fatalf("exclave idle after watts latch: got %v, want 0", idleUtil)
+	}
+	if renderPowerStateANEChart(idle, idleUtil, 0, 0, false, 100) {
+		t.Fatal("renderPowerStateANEChart must remain false after aneWattsSeen is latched")
+	}
+	if got := aneChartTitle(idle, idleUtil, 0, 0, 0, false, true); strings.Contains(got, "idle") || strings.Contains(got, "ON") {
+		t.Fatalf("exclave idle after watts latch must keep percentage/watts title: got %q", got)
 	}
 }

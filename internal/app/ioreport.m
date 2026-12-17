@@ -3,7 +3,9 @@
 
 #include "smc.h"
 #include "pmp_names.h"
+#include "clpc_keys.h"
 #import <CoreFoundation/CoreFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <CoreWLAN/CoreWLAN.h>
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
@@ -209,12 +211,17 @@ static int g_all_temp_sensor_count = 0;
 static int g_expected_ecores = 0;
 static int g_expected_pcores = 0;
 static int g_expected_scores = 0;
+// Whether samples read the full temperature sensor list: every SMC "T" key and
+// the NVMe / NAND temperatures. Only the fan layout, Prometheus and headless
+// output show it. Set from Go via setWantAllTemps; on by default.
+static int g_wantAllTemps = 1;
 // Set when AMC/DCS direct counters can be trusted. When true, a zero DCS sample
 // is valid and must not be replaced with the power estimate.
 static int g_direct_dram_bw_available = 0;
 static int g_direct_dram_bw_zero_samples = 0;
 static int g_dram_bw_fallback_enabled = 0;
 static int g_pmp_channels_attempted = 0;
+static int g_pmp_dram_seen = 0;
 static int g_bg_calibration_started = 0;
 static double g_dramPowerFloorW = 0.0;
 static int g_dram_power_calibrated = 0;
@@ -223,6 +230,10 @@ void setExpectedCoreCounts(int eCores, int pCores, int sCores) {
   g_expected_ecores = eCores;
   g_expected_pcores = pCores;
   g_expected_scores = sCores;
+}
+
+void setWantAllTemps(int want) {
+  g_wantAllTemps = want;
 }
 
 // Cached IOHIDEventSystemClient — creating one is expensive (~2-5ms IPC to hidd).
@@ -336,7 +347,7 @@ static void loadCpuFrequencies() {
     io_name_t name;
     IORegistryEntryGetName(entry, name);
 
-    if (strcmp(name, "pmgr") == 0) {
+    if (strncmp(name, "pmgr", 4) == 0) {
       CFMutableDictionaryRef properties = NULL;
       if (IORegistryEntryCreateCFProperties(
               entry, &properties, kCFAllocatorDefault, 0) == kIOReturnSuccess) {
@@ -416,7 +427,7 @@ static void loadGpuFrequencies() {
     io_name_t name;
     IORegistryEntryGetName(entry, name);
 
-    if (strcmp(name, "pmgr") == 0 || strcmp(name, "clpc") == 0) {
+    if (strncmp(name, "pmgr", 4) == 0 || strcmp(name, "clpc") == 0) {
       CFMutableDictionaryRef properties = NULL;
       if (IORegistryEntryCreateCFProperties(
               entry, &properties, kCFAllocatorDefault, 0) == kIOReturnSuccess) {
@@ -498,6 +509,8 @@ static void loadGpuFrequencies() {
       }
     }
     IOObjectRelease(entry);
+    if (g_gpu_freq_count > 0)
+      break;
   }
   IOObjectRelease(iterator);
 }
@@ -796,12 +809,11 @@ static CFDictionaryRef copyPMPChannels(void) {
 // numeric bins ("12GB/s", "2W", "0.250W"). See binWeightedAverage.
 #define PMP_MAX_BINS 64
 
-static double stateBinAverage(CFDictionaryRef item, bool skipLowest) {
+static int32_t readStateBins(CFDictionaryRef item, double *bins,
+                             int64_t *residency) {
   int32_t n = IOReportStateGetCount(item);
   if (n > PMP_MAX_BINS)
     n = PMP_MAX_BINS;
-  double bins[PMP_MAX_BINS];
-  int64_t residency[PMP_MAX_BINS];
   for (int32_t s = 0; s < n; s++) {
     char buf[32] = {0};
     CFStringRef name = IOReportStateGetNameForIndex(item, s);
@@ -810,7 +822,21 @@ static double stateBinAverage(CFDictionaryRef item, bool skipLowest) {
     bins[s] = atof(buf);
     residency[s] = IOReportStateGetResidency(item, s);
   }
+  return n;
+}
+
+static double stateBinAverage(CFDictionaryRef item, bool skipLowest) {
+  double bins[PMP_MAX_BINS];
+  int64_t residency[PMP_MAX_BINS];
+  int32_t n = readStateBins(item, bins, residency);
   return binWeightedAverage(bins, residency, n, skipLowest);
+}
+
+static double statePowerBinAverage(CFDictionaryRef item) {
+  double bins[PMP_MAX_BINS];
+  int64_t residency[PMP_MAX_BINS];
+  int32_t n = readStateBins(item, bins, residency);
+  return powerBinCentreAverage(bins, residency, n);
 }
 
 static const double kMaxPlausiblePowerWatts = 1000.0;
@@ -833,6 +859,157 @@ static double readSystemPower(io_connect_t conn) {
     }
   }
   return 0;
+}
+
+// Power of the built-in display's backlight, from SMC "PDBR". On an M5 Max
+// MacBook Pro it read 0.2 / 0.8 / 2.7 / 4.7 W at 5 / 40 / 70 / 100 % brightness
+// with nothing else changed, and PSTR moved by about as much between the two
+// ends (3.3 W against 3.9 W over 32 samples each), so it is part of the
+// system total rather than beside it. It is the backlight alone, not the
+// panel's own electronics. 0 where the key is absent: desktops, for one.
+static double readDisplayBacklightPower(io_connect_t conn) {
+  static int present = -1;
+  if (present < 0) {
+    SMCKeyData_t val;
+    present = SMCReadKey(conn, "PDBR", &val) == kIOReturnSuccess ? 1 : 0;
+  }
+  if (!present)
+    return 0;
+  double w = SMCGetFloatValue(conn, "PDBR");
+  return (w > 0 && w <= kMaxPlausiblePowerWatts) ? w : 0;
+}
+
+// Whether the built-in display is lit: there is one, it is online (the lid
+// is not shut on an external screen) and it is not asleep. 0 on a desktop
+// and where there is no window server to ask.
+static int builtinDisplayIsOn(void) {
+  CGDirectDisplayID ids[8];
+  uint32_t n = 0;
+  if (CGGetOnlineDisplayList(8, ids, &n) != kCGErrorSuccess)
+    return 0;
+  for (uint32_t i = 0; i < n; i++) {
+    if (CGDisplayIsBuiltin(ids[i]))
+      return CGDisplayIsAsleep(ids[i]) ? 0 : 1;
+  }
+  return 0;
+}
+
+// The share of the time the Wi-Fi radio was not in power save, 0..1; below
+// zero when the radio is off, there is none, or it is not known yet. The
+// driver's "WLAN Power" reports give the time spent asleep ("PM Associated
+// Dur" and "PM Unassociated Dur", in ms): about half of an idle connection,
+// none of one that carries traffic.
+// The driver moves its counters once in about five seconds, so the share is
+// worked out from one such step to the next and held in between. A radio
+// that is switched off stops moving them altogether, which is how it is
+// told from one kept awake by traffic: that one still counts what it sends
+// and receives.
+// It has a subscription of its own, a handful of channels that take about
+// 2.6 ms to read; reading them every second did not keep the radio awake.
+static const double kWifiCountersStaleSeconds = 12.0;
+
+static double readWifiAwakeShare(void) {
+  static IOReportSubscriptionRef sub = NULL;
+  static CFMutableDictionaryRef channels = NULL;
+  static CFDictionaryRef prev = NULL;
+  static uint64_t stepNs = 0;
+  static double held = -1;
+  static int failed = 0;
+  if (failed)
+    return -1;
+  if (sub == NULL) {
+    CFDictionaryRef pm = IOReportCopyChannelsInGroup(
+        CFSTR("WLAN Power"), CFSTR("PM Awake"), 0, 0, 0);
+    CFDictionaryRef phy = IOReportCopyChannelsInGroup(
+        CFSTR("WLAN Power"), CFSTR("Phy Activity"), 0, 0, 0);
+    CFMutableDictionaryRef wanted =
+        pm ? CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, pm) : NULL;
+    if (wanted != NULL && phy != NULL)
+      IOReportMergeChannels(wanted, phy, NULL);
+    if (pm != NULL)
+      CFRelease(pm);
+    if (phy != NULL)
+      CFRelease(phy);
+    if (wanted != NULL) {
+      sub = IOReportCreateSubscription(NULL, wanted, &channels, 0, NULL);
+      CFRelease(wanted);
+    }
+    if (sub == NULL || channels == NULL) {
+      failed = 1;
+      return -1;
+    }
+  }
+  static mach_timebase_info_data_t tb = {0, 0};
+  if (tb.denom == 0)
+    mach_timebase_info(&tb);
+  CFDictionaryRef cur = IOReportCreateSamples(sub, channels, NULL);
+  uint64_t nowNs = mach_absolute_time() * tb.numer / tb.denom;
+  if (cur == NULL)
+    return -1;
+  if (prev != NULL) {
+    CFDictionaryRef delta = IOReportCreateSamplesDelta(prev, cur, NULL);
+    CFArrayRef items =
+        delta ? CFDictionaryGetValue(delta, CFSTR("IOReportChannels")) : NULL;
+    int64_t asleepMs = 0, activeUs = 0;
+    for (CFIndex i = 0; items != NULL && i < CFArrayGetCount(items); i++) {
+      CFDictionaryRef item = CFArrayGetValueAtIndex(items, i);
+      CFStringRef nameRef = IOReportChannelGetChannelName(item);
+      char name[48] = {0};
+      if (nameRef == NULL ||
+          !CFStringGetCString(nameRef, name, sizeof(name),
+                              kCFStringEncodingUTF8))
+        continue;
+      int64_t v = IOReportSimpleGetIntegerValue(item, 0);
+      if (v <= 0)
+        continue;
+      if (strncmp(name, "PM ", 3) == 0)
+        asleepMs += v;
+      else if (strcmp(name, "Radio Tx Dur") == 0 ||
+               strcmp(name, "Radio Rx Dur") == 0)
+        activeUs += v;
+    }
+    if (delta != NULL)
+      CFRelease(delta);
+    if (asleepMs > 0 || activeUs > 0) {
+      // The first step seen has no beginning to measure from.
+      if (stepNs != 0 && nowNs > stepNs) {
+        double elapsedMs = (double)(nowNs - stepNs) / 1e6;
+        held = MIN(1.0, MAX(0.0, 1.0 - (double)asleepMs / elapsedMs));
+      }
+      stepNs = nowNs;
+    } else if (stepNs != 0 &&
+               (double)(nowNs - stepNs) / 1e9 > kWifiCountersStaleSeconds) {
+      held = -1;
+      stepNs = 0;
+    }
+    CFRelease(prev);
+  }
+  prev = cur;
+  return held;
+}
+
+// Two more SMC power keys told apart on an M5 Max MacBook Pro by moving one
+// thing at a time:
+//   PN00  the SSD. 0.34 W idle, 0.33 W with two cores busy and the disk
+//         quiet, 2.85 W while 3 GB files were written and read back.
+//   P5SR  the rail the keyboard backlight is on. 0.06 W with the backlight
+//         off, 0.37 W at half and 0.57 W at full brightness, following each
+//         of eight switches. The 0.06 W is something else on the rail and is
+//         taken off, so the figure is the backlight's.
+// Both read 0 where the key is absent.
+static const double kKeyboardRailIdleWatts = 0.06;
+
+static double readOptionalSMCPower(io_connect_t conn, const char *key,
+                                   int slot) {
+  static int present[2] = {-1, -1};
+  if (present[slot] < 0) {
+    SMCKeyData_t val;
+    present[slot] = SMCReadKey(conn, key, &val) == kIOReturnSuccess ? 1 : 0;
+  }
+  if (!present[slot])
+    return 0;
+  double w = SMCGetFloatValue(conn, key);
+  return (w > 0 && w <= kMaxPlausiblePowerWatts) ? w : 0;
 }
 
 // DRAM power from SMC "PZD1", "PZD2", ... (one per die), for when the
@@ -869,11 +1046,11 @@ static double readDramPower(io_connect_t conn) {
 // Residency-weighted average of IOReport histogram buckets labeled
 // "  16GB/s", "1GB/s", etc. Returns -1 if this channel is not a histogram.
 //
-// Bucket 0 is an underflow/floor bin: on M4 Pro DCS BW the labels start at
-// 16 GB/s with no 0 bucket, so idle residency sits entirely in "16GB/s"
-// even when true DRAM traffic is ~0.1 GB/s (M4-base AMC idle). Count
-// bucket 0 as 0 GB/s. Higher buckets keep their labels; under load bucket
-// 0 is empty so the reading is unchanged.
+// Bucket 0 is an underflow/floor bin: labels start at 16 GB/s on M4 Pro
+// and 64 GB/s on M3 Ultra, with no 0 bucket, so idle residency sits
+// entirely in the first bin. Count bucket 0 as 0 GB/s. Higher buckets
+// keep their labels; under load bucket 0 is empty so the reading is
+// unchanged.
 static double histogramAvgGBs(CFDictionaryRef item) {
   int32_t n = IOReportStateGetCount(item);
   if (n <= 1)
@@ -925,8 +1102,8 @@ static int pmpChannelIsParsed(CFDictionaryRef ch) {
     CFStringGetCString(nm, name, sizeof(name), kCFStringEncodingUTF8);
   if (sg != NULL)
     CFStringGetCString(sg, sub, sizeof(sub), kCFStringEncodingUTF8);
-  // M4 Pro/Max DRAM rate histograms; skips the PACC/EACC/AGX agent
-  // histograms beside them, since AMCC is the memory-controller aggregate.
+  // DRAM rate histograms ("AMCC RD+WR", "AMCC0 RD+WR", ...). Skips the
+  // PACC/EACC/AGX agent histograms beside them.
   if (isAmccDcsBwChannel(sub, name))
     return 1;
   // Older chips: PMP "DRAM BW" simple integer byte counters (if present).
@@ -1128,6 +1305,144 @@ static void calibrateDramBwFromPower(void) {
 }
 
 
+static int macOSMajorVersion(void) {
+  char version[32] = {0};
+  size_t size = sizeof(version) - 1;
+  if (sysctlbyname("kern.osproductversion", version, &size, NULL, 0) != 0)
+    return 0;
+  return atoi(version);
+}
+
+static CFNumberRef cfInt64(int64_t value) {
+  return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &value);
+}
+
+// Descriptor of an AppleCLPC energy report, in the shape IOReport gives the
+// channels it enumerates itself. The driver does not enumerate these, so
+// they are built by hand; see clpc_keys.h.
+static CFDictionaryRef createCLPCEnergyChannel(uint64_t driverID,
+                                               uint64_t reportID,
+                                               const char *name) {
+  // IOReportTypes.h: simple integer format, power category, one element;
+  // unit: energy, nanojoules.
+  CFNumberRef idNum = cfInt64((int64_t)reportID);
+  CFNumberRef typeNum = cfInt64(1LL | (2LL << 16) | (1LL << 32));
+  CFNumberRef unitNum = cfInt64((3LL << 56) | (118LL << 32));
+  CFNumberRef driverNum = cfInt64((int64_t)driverID);
+  CFStringRef nameStr = CFStringCreateWithCString(kCFAllocatorDefault, name,
+                                                  kCFStringEncodingUTF8);
+  const void *legendValues[] = {idNum, typeNum, nameStr};
+  CFArrayRef legend = CFArrayCreate(kCFAllocatorDefault, legendValues, 3,
+                                    &kCFTypeArrayCallBacks);
+  CFRelease(nameStr);
+  CFMutableDictionaryRef info = CFDictionaryCreateMutable(
+      kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+      &kCFTypeDictionaryValueCallBacks);
+  CFDictionarySetValue(info, CFSTR("IOReportChannelUnit"), unitNum);
+  // Mutable: IOReport's getters cache derived fields in the descriptor.
+  CFMutableDictionaryRef channel = CFDictionaryCreateMutable(
+      kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+      &kCFTypeDictionaryValueCallBacks);
+  CFDictionarySetValue(channel, CFSTR("DriverID"), driverNum);
+  CFDictionarySetValue(channel, CFSTR("DriverName"), CFSTR("AppleCLPC"));
+  CFDictionarySetValue(channel, CFSTR("IOReportGroupName"), CFSTR(CLPC_GROUP));
+  CFDictionarySetValue(channel, CFSTR("IOReportSubGroupName"),
+                       CFSTR("Energy Counters"));
+  CFDictionarySetValue(channel, CFSTR("IOReportChannelInfo"), info);
+  CFDictionarySetValue(channel, CFSTR("LegendChannel"), legend);
+  CFRelease(info);
+  CFRelease(legend);
+  CFRelease(idNum);
+  CFRelease(typeNum);
+  CFRelease(unitNum);
+  CFRelease(driverNum);
+  return channel;
+}
+
+// A copy of `channels` with the CLPC CPU and ANE energy reports of every
+// known AppleCLPC driver added; NULL when this machine has none. `bundleOut`, if
+// given, receives the bundle identifier of the last AppleCLPC driver seen,
+// known or not.
+static CFMutableDictionaryRef copyChannelsWithCLPC(CFDictionaryRef channels,
+                                                  char *bundleOut,
+                                                  size_t bundleOutSize) {
+  if (bundleOut && bundleOutSize > 0)
+    bundleOut[0] = '\0';
+  io_iterator_t iter = 0;
+  if (IOServiceGetMatchingServices(kIOMainPortDefault,
+                                   IOServiceMatching("AppleCLPC"),
+                                   &iter) != KERN_SUCCESS)
+    return NULL;
+  int osMajor = macOSMajorVersion();
+  CFMutableArrayRef added =
+      CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+  io_object_t entry;
+  while ((entry = IOIteratorNext(iter)) != 0) {
+    uint64_t driverID = 0;
+    kern_return_t kr = IORegistryEntryGetRegistryEntryID(entry, &driverID);
+    CFTypeRef bundleRef = IORegistryEntryCreateCFProperty(
+        entry, CFSTR("CFBundleIdentifier"), kCFAllocatorDefault, 0);
+    IOObjectRelease(entry);
+    char bundle[128] = {0};
+    if (bundleRef && CFGetTypeID(bundleRef) == CFStringGetTypeID())
+      CFStringGetCString((CFStringRef)bundleRef, bundle, sizeof(bundle),
+                         kCFStringEncodingUTF8);
+    if (bundleRef)
+      CFRelease(bundleRef);
+    if (bundleOut && bundle[0] != '\0')
+      snprintf(bundleOut, bundleOutSize, "%s", bundle);
+    if (kr != KERN_SUCCESS)
+      continue;
+    const struct {
+      ClpcCounter counter;
+      const char *name;
+    } reports[] = {{CLPC_COUNTER_CPU, CLPC_CPU_ENERGY_NAME},
+                   {CLPC_COUNTER_ANE, CLPC_ANE_ENERGY_NAME},
+                   {CLPC_COUNTER_CHIP, CLPC_CHIP_ENERGY_NAME},
+                   {CLPC_COUNTER_DCS, CLPC_DCS_ENERGY_NAME}};
+    for (size_t r = 0; r < sizeof(reports) / sizeof(reports[0]); r++) {
+      uint64_t reportID =
+          clpcEnergyReportID(bundle, osMajor, reports[r].counter);
+      if (reportID == 0)
+        continue;
+      CFDictionaryRef channel =
+          createCLPCEnergyChannel(driverID, reportID, reports[r].name);
+      CFArrayAppendValue(added, channel);
+      CFRelease(channel);
+    }
+  }
+  IOObjectRelease(iter);
+
+  CFMutableDictionaryRef result = NULL;
+  if (CFArrayGetCount(added) > 0) {
+    CFArrayRef existing = CFDictionaryGetValue(channels, CFSTR("IOReportChannels"));
+    CFMutableArrayRef all =
+        existing ? CFArrayCreateMutableCopy(kCFAllocatorDefault, 0, existing)
+                 : CFArrayCreateMutable(kCFAllocatorDefault, 0,
+                                        &kCFTypeArrayCallBacks);
+    CFArrayAppendArray(all, added, CFRangeMake(0, CFArrayGetCount(added)));
+    result = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, channels);
+    CFDictionarySetValue(result, CFSTR("IOReportChannels"), all);
+    CFRelease(all);
+  }
+  CFRelease(added);
+  return result;
+}
+
+// Watts of the CLPC energy report called `name` when `item` of a delta
+// sample is that report, else -1.
+static double clpcEnergyWatts(CFDictionaryRef item, const char *grp,
+                              const char *chn, const char *name,
+                              double durationMs) {
+  if (strcmp(grp, CLPC_GROUP) != 0 || strcmp(chn, name) != 0 ||
+      durationMs <= 0)
+    return -1;
+  int64_t nanojoules = IOReportSimpleGetIntegerValue(item, 0);
+  if (nanojoules < 0)
+    return -1;
+  return (double)nanojoules / 1e9 / (durationMs / 1000.0);
+}
+
 int initIOReport() {
   if (g_channels != NULL) {
     return 0;
@@ -1203,8 +1518,24 @@ int initIOReport() {
   }
 
   CFMutableDictionaryRef subsystem = NULL;
-  g_subscription =
-      IOReportCreateSubscription(NULL, g_channels, &subsystem, 0, NULL);
+  g_subscription = NULL;
+  // The CLPC energy reports are asked for by hand-built descriptors. If the
+  // OS ever refuses a subscription because of them, subscribe without them
+  // and CPU and ANE power come from the sources used before.
+  CFMutableDictionaryRef withClpc = copyChannelsWithCLPC(g_channels, NULL, 0);
+  if (withClpc != NULL) {
+    g_subscription =
+        IOReportCreateSubscription(NULL, withClpc, &subsystem, 0, NULL);
+    if (g_subscription != NULL) {
+      CFRelease(g_channels);
+      g_channels = withClpc;
+    } else {
+      CFRelease(withClpc);
+    }
+  }
+  if (g_subscription == NULL)
+    g_subscription =
+        IOReportCreateSubscription(NULL, g_channels, &subsystem, 0, NULL);
 
   if (g_subscription == NULL) {
     // Count channels for diagnostic info
@@ -1236,6 +1567,7 @@ int initIOReport() {
   g_direct_dram_bw_zero_samples = 0;
   g_dram_bw_fallback_enabled = 0;
   g_pmp_channels_attempted = 0;
+  g_pmp_dram_seen = 0;
   g_bg_calibration_started = 0;
   g_dramPowerFloorW = 0.0;
   g_dram_power_calibrated = 0;
@@ -1302,7 +1634,7 @@ int initIOReport() {
   // plus the "Energy" CPU cluster histograms used for CPU power on M5.
   // This binds us to the correct IOReport data for ANE without the full PMP cost.
   // Skipped when ensurePMPDramChannels() already merged the filtered PMP set
-  // above (M4 Pro/Max, A-series, and M5+ without direct AMC BW): that set
+  // above (M4 Pro/Max, M3 Ultra, A-series, and M5+ without direct AMC BW): that set
   // already includes ANE channels, so merging them again would duplicate
   // them in the subscription. The ANE parsers in samplePowerMetrics are
   // duplicate-safe (max, not sum) either way — the dynamic PMP fallback
@@ -1687,6 +2019,13 @@ typedef struct {
   double dramPower;
   double gpuSramPower;
   double systemPower;
+  double chipPower;
+  double displayPower;
+  double dcsPower;
+  double ssdPower;
+  double keyboardPower;
+  int displayOn;
+  double wifiAwake;
   int gpuFreqMHz;
   double gpuActive;
   double aneActive;
@@ -1696,6 +2035,9 @@ typedef struct {
   int eClusterFreqMHz;
   int pClusterFreqMHz;
   int sClusterFreqMHz;
+  int eClusterMaxFreqMHz;
+  int pClusterMaxFreqMHz;
+  int sClusterMaxFreqMHz;
   float socTemp;
   float cpuTemp;
   float gpuTemp;
@@ -1814,6 +2156,20 @@ static int isExactAggregateDCSChannel(const char *chn) {
   return 0;
 }
 
+static int isTotalDCSChannel(const char *chn) {
+  if (chn == NULL)
+    return 0;
+  return strcmp(chn, "TOTAL DCS") == 0 || strcmp(chn, "TOTAL DCS RD") == 0 ||
+         strcmp(chn, "TOTAL DCS WR") == 0;
+}
+
+static int isPrimAggregateDCSChannel(const char *chn) {
+  if (chn == NULL)
+    return 0;
+  return strcmp(chn, "PRIM DCS") == 0 || strcmp(chn, "PRIM DCS RD") == 0 ||
+         strcmp(chn, "PRIM DCS WR") == 0;
+}
+
 static int isPartitionDCSChannel(const char *chn) {
   if (chn == NULL)
     return 0;
@@ -1826,8 +2182,21 @@ static int isPartitionDCSChannel(const char *chn) {
 
 static int isClientDCSChannel(const char *chn) {
   return chn != NULL && !isExactAggregateDCSChannel(chn) &&
+         !isTotalDCSChannel(chn) && !isPrimAggregateDCSChannel(chn) &&
          !isPartitionDCSChannel(chn) &&
          strstr(chn, " DCS ") != NULL;
+}
+
+static int isAccClusterChannel(const char *chn, const char *prefix) {
+  if (chn == NULL || prefix == NULL)
+    return 0;
+  size_t len = strlen(prefix);
+  if (strncmp(chn, prefix, len) != 0)
+    return 0;
+  const char *p = chn + len;
+  while (*p >= '0' && *p <= '9')
+    p++;
+  return *p == '\0';
 }
 
 static int validIOReportCounter(int64_t val) {
@@ -1884,9 +2253,25 @@ static void printLiveEnergyContributors(int durationMs) {
                                     CFDictionaryGetCount(energyChan), energyChan);
   CFRelease(energyChan);
 
+  // The AppleCLPC energy reports, where their IDs are known; see clpc_keys.h.
+  char clpcBundle[128] = {0};
+  bool clpcSubscribed = false;
   CFMutableDictionaryRef subsystem = NULL;
-  IOReportSubscriptionRef sub =
-      IOReportCreateSubscription(NULL, channels, &subsystem, 0, NULL);
+  IOReportSubscriptionRef sub = NULL;
+  CFMutableDictionaryRef withClpc =
+      copyChannelsWithCLPC(channels, clpcBundle, sizeof(clpcBundle));
+  if (withClpc != NULL) {
+    sub = IOReportCreateSubscription(NULL, withClpc, &subsystem, 0, NULL);
+    if (sub != NULL) {
+      CFRelease(channels);
+      channels = withClpc;
+      clpcSubscribed = true;
+    } else {
+      CFRelease(withClpc);
+    }
+  }
+  if (sub == NULL)
+    sub = IOReportCreateSubscription(NULL, channels, &subsystem, 0, NULL);
   // The subsystem out-param is caller-owned and unused — release immediately
   // so repeated --dump-debug runs don't leak it.
   if (subsystem != NULL) {
@@ -1932,21 +2317,32 @@ static void printLiveEnergyContributors(int durationMs) {
   double totalSeen = 0.0;
   int aneIdx = -1;
   double aneW = 0.0;
+  double clpcCpuW = -1;
+  double clpcAneW = -1;
 
   for (CFIndex i = 0; i < cnt; i++) {
     CFDictionaryRef ch = (CFDictionaryRef)CFArrayGetValueAtIndex(arr, i);
     if (!ch) continue;
 
     CFStringRef grp = IOReportChannelGetGroup(ch);
+    CFStringRef nameRef = IOReportChannelGetChannelName(ch);
+    char chn[128] = {0};
+    if (nameRef) CFStringGetCString(nameRef, chn, sizeof(chn), kCFStringEncodingUTF8);
+    if (grp && cfStringMatch(grp, CLPC_GROUP)) {
+      double w = clpcEnergyWatts(ch, CLPC_GROUP, chn, CLPC_CPU_ENERGY_NAME,
+                                 (double)durationMs);
+      if (w > clpcCpuW) clpcCpuW = w;
+      w = clpcEnergyWatts(ch, CLPC_GROUP, chn, CLPC_ANE_ENERGY_NAME,
+                          (double)durationMs);
+      if (w > clpcAneW) clpcAneW = w;
+      continue;
+    }
     if (!grp || !cfStringMatch(grp, "Energy Model")) continue;
 
-    CFStringRef nameRef = IOReportChannelGetChannelName(ch);
     CFStringRef unitRef = IOReportChannelGetUnitLabel(ch);
     int64_t val = IOReportSimpleGetIntegerValue(ch, 0);
 
-    char chn[128] = {0};
     char unit[32] = {0};
-    if (nameRef) CFStringGetCString(nameRef, chn, sizeof(chn), kCFStringEncodingUTF8);
     if (unitRef) CFStringGetCString(unitRef, unit, sizeof(unit), kCFStringEncodingUTF8);
 
     double w = energyToWatts(val, unitRef, (double)durationMs);
@@ -1969,6 +2365,15 @@ static void printLiveEnergyContributors(int durationMs) {
 
   printf("  -----------------------------------------------------------\n");
   printf("  Sum of printed contributors: %.4f W\n", totalSeen);
+  if (clpcSubscribed && clpcCpuW >= 0) {
+    printf("  CLPC energy reports (%s): CPU %.4f W, ANE %.4f W\n", clpcBundle,
+           clpcCpuW, clpcAneW < 0 ? 0.0 : clpcAneW);
+  } else if (clpcSubscribed) {
+    printf("  CLPC energy reports (%s): subscribed, no sample\n", clpcBundle);
+  } else {
+    printf("  CLPC energy reports: none known for driver '%s' on macOS %d\n",
+           clpcBundle, macOSMajorVersion());
+  }
   if (aneIdx >= 0) {
     printf("  *** ANE channel contribution in this window: %.4f W ***\n", aneW);
   } else {
@@ -2097,6 +2502,15 @@ static int g_cpu_key_count = 0;
 static char g_gpu_keys[64][5];
 static int g_gpu_key_count = 0;
 
+// Chips with both performance and super cores (M5 Pro and Max) use the
+// second letter of a temperature key differently from the chips the table in
+// tempSensorName was written for; see superCoreSensorGroup in info.go for
+// the measurements. "Tp" is the super cluster and "Tm" the performance
+// cluster there, and "Ts" and "Tf" are not cores of one kind.
+static bool hasSuperAndPerformanceCores(void) {
+  return g_expected_scores > 0 && g_expected_pcores > 0;
+}
+
 static const char *tempSensorName(const char *key) {
   // NVMe SMART sensors use 'Nv' prefix (non-SMC, synthetic keys)
   if (key[0] == 'N' && key[1] == 'v')
@@ -2119,6 +2533,18 @@ static const char *tempSensorName(const char *key) {
     return "CPU Die"; // TCMb, TCMz = die max
   if (key[1] == 'C' && key[2] == 'D')
     return "CPU Die"; // TCDX = die aggregate
+
+  if (hasSuperAndPerformanceCores()) {
+    switch (key[1]) {
+    case 'p':
+      return "CPU S-Core";
+    case 'm':
+      return "CPU P-Core";
+    case 's':
+    case 'f':
+      return "Other";
+    }
+  }
 
   switch (key[1]) {
   case 'p':
@@ -2200,8 +2626,15 @@ static void loadSMCTempKeys() {
     if (keyInfo.dataType != 1718383648)
       continue;
 
-    // CPU Keys: Tp*, Te*, and Ts* (only if chip has S-cores)
-    if ((key[0] == 'T' && (key[1] == 'p' || key[1] == 'e' || (key[1] == 's' && g_expected_scores > 0)))) {
+    // CPU Keys: Tp*, Te*, and Ts* (only if chip has S-cores); with both
+    // performance and super cores, Tp* and Tm* instead, as Ts* is not the
+    // cores there and would pull the CPU temperature towards the two of its
+    // keys that sit near room temperature.
+    bool cpuKey = hasSuperAndPerformanceCores()
+                      ? (key[1] == 'p' || key[1] == 'm')
+                      : (key[1] == 'p' || key[1] == 'e' ||
+                         (key[1] == 's' && g_expected_scores > 0));
+    if (key[0] == 'T' && cpuKey) {
       if (g_cpu_key_count < 64) {
         strcpy(g_cpu_keys[g_cpu_key_count++], key);
       }
@@ -2510,6 +2943,17 @@ void dumpAllSMCTemps(void) {
   dumpSMCFanCandidates();
 }
 
+// fanModeKey writes the fan's mode key into key (5 bytes). Apple Silicon
+// (verified M5 Pro, M6) names it "F<n>md"; older Macs use "F<n>Md". SMC keys
+// are case-sensitive, so probe the lowercase form first.
+static void fanModeKey(int fanIndex, char key[5]) {
+  SMCKeyData_keyInfo_t info;
+  snprintf(key, 5, "F%dmd", fanIndex);
+  if (g_smcConn && SMCGetKeyInfo(g_smcConn, key, &info) == kIOReturnSuccess)
+    return;
+  snprintf(key, 5, "F%dMd", fanIndex);
+}
+
 // Read fan data from SMC
 static int readFanInfo(fan_info_t *fans, int maxFans) {
   if (!g_smcConn)
@@ -2555,8 +2999,8 @@ static int readFanInfo(fan_info_t *fans, int maxFans) {
     if (fans[i].actualRPM <= 0 && fans[i].minRPM > 0)
       fans[i].tachReadable = 0;
 
-    // Read mode: F%dMd (0=auto, 1=forced; data type varies by Mac model)
-    snprintf(key, sizeof(key), "F%dMd", i);
+    // Read mode (0=auto, 1=forced; data type varies by Mac model)
+    fanModeKey(i, key);
     fans[i].mode = (int)SMCGetFloatValue(g_smcConn, key);
 
     // Fan name — use index-based naming
@@ -2602,7 +3046,7 @@ int setFanMode(int fanIndex, int mode) {
   if (ensureSMCConn() != 0)
     return -1;
   char key[5];
-  snprintf(key, sizeof(key), "F%dMd", fanIndex);
+  fanModeKey(fanIndex, key);
   float val = (float)mode;
   return (SMCSetFloat(g_smcConn, key, val) == kIOReturnSuccess) ? 0 : -1;
 }
@@ -2694,6 +3138,20 @@ static int readHIDCoreTempSensors(temp_sensor_t *out, int maxSensors,
     char product[512] = {0};
     CFStringGetCString(productRef, product, sizeof(product),
                        kCFStringEncodingUTF8);
+
+    // Copy the event (an IPC to hidd) only for the sensors used below: CPU
+    // cores, GPU and NAND. Every other HID temperature service was read and
+    // then dropped on each tick.
+    int isCoreOrGpu = strstr(product, "eACC") != NULL ||
+                      strstr(product, "sACC") != NULL ||
+                      strstr(product, "pACC") != NULL ||
+                      strstr(product, "mACC") != NULL ||
+                      strstr(product, "GPU") != NULL;
+    int isNand = strstr(product, "NAND") != NULL && strstr(product, "temp") != NULL;
+    if (!isCoreOrGpu && !isNand) {
+      CFRelease(productRef);
+      continue;
+    }
 
     IOHIDEventRef event = IOHIDServiceClientCopyEvent(
         service, kIOHIDEventTypeTemperature, 0, 0);
@@ -2902,9 +3360,10 @@ typedef struct IONVMeSMARTInterface {
 
 
 static void readNVMeSMARTTemps(void) {
-  // Use local storage — only update global cache if we get results.
-  // This preserves cached data when the SMART plugin intermittently fails
-  // (common on Apple Silicon embedded NVMe where the user client is unstable).
+  // Publish only successful reads from this attempt. Do not keep an old
+  // temperature indefinitely when a drive disappears or its SMART read fails.
+  g_nvme_temp_count = 0;
+  g_nvme_smart_active = 0;
   temp_sensor_t localTemps[16];
   int localCount = 0;
 
@@ -2976,12 +3435,12 @@ static void readNVMeSMARTTemps(void) {
       IONVMeSMARTInterface **smartInterface = NULL;
       HRESULT res = (*plugin)->QueryInterface(plugin,
           CFUUIDGetUUIDBytes(smartInterfaceID), (LPVOID *)&smartInterface);
-      (*plugin)->Release(plugin);
-
       if (res == S_OK && smartInterface) {
         readResult = (*smartInterface)->SMARTReadData(smartInterface, &smartData);
         (*smartInterface)->Release(smartInterface);
       }
+      // Stop closes the exclusive SMART user client; Release alone leaks it.
+      IODestroyPlugInInterface(plugin);
     }
 
     IOObjectRelease(svc);
@@ -3005,13 +3464,9 @@ static void readNVMeSMARTTemps(void) {
   }
   IOObjectRelease(iter);
 
-  // Only update global cache if we got results.
-  // If all reads failed, preserve previous cached data.
-  if (localCount > 0) {
-    memcpy(g_nvme_temps, localTemps, localCount * sizeof(temp_sensor_t));
-    g_nvme_temp_count = localCount;
-    g_nvme_smart_active = 1;
-  }
+  memcpy(g_nvme_temps, localTemps, localCount * sizeof(temp_sensor_t));
+  g_nvme_temp_count = localCount;
+  g_nvme_smart_active = (localCount > 0);
 }
 
 // --- ANE activity fallback via IORegistry power state -----------------------
@@ -3215,10 +3670,19 @@ PowerMetrics samplePowerMetrics(int durationMs) {
     int slices = durationMs / 50; // ~50ms cadence (20 samples over a 1s window)
     if (slices < 1) slices = 1;
     useconds_t sliceUs = (useconds_t)((long)durationMs * 1000 / slices);
+    // Bound the window by wall-clock time, not by the slice count. Each slice
+    // is a usleep plus the ANE power-state reads; under Background QoS / App
+    // Nap the kernel coalesces timers and a 50 ms usleep can take several
+    // times longer, which stretched a 1 s window to 3-5 s. The rates stay
+    // correct (they are divided by actualDurationNs), but the sample period
+    // silently drifted far from --interval.
+    uint64_t windowTicks =
+        s_tb.numer ? (uint64_t)durationMs * 1000000ull * s_tb.denom / s_tb.numer : 0;
+    uint64_t deadline = t1 + windowTicks;
     int samples = 0, powered = 0;
     int perSamples[MAX_ANE_SERVICES] = {0};
     int perPowered[MAX_ANE_SERVICES] = {0};
-    for (int si = 0; si < slices; si++) {
+    for (;;) {
       if (aneSvcCount > 0) {
         int st = readAnyAnePowered(aneSvcs, aneSvcCount);
         if (st >= 0) {
@@ -3233,7 +3697,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
           }
         }
       }
-      usleep(sliceUs);
+      uint64_t now = mach_absolute_time();
+      if (now >= deadline) break;
+      uint64_t remainingUs = (deadline - now) * s_tb.numer / s_tb.denom / 1000;
+      usleep(remainingUs < sliceUs ? (useconds_t)remainingUs : sliceUs);
     }
     metrics.aneClusterCount = aneSvcCount;
     for (int ci = 0; ci < MAX_ANE_SERVICES; ci++) {
@@ -3288,6 +3755,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   // (PCPU may appear before MCPU0/MCPU1).
   double eClusterActive = 0, pClusterActive = 0, sClusterActive = 0;
   int eClusterFreq = 0, pClusterFreq = 0, sClusterFreq = 0;
+  // Top DVFS frequency of each cluster, taken from the same state list
+  // (and therefore the same table) the average frequency is computed from.
+  int eClusterMaxFreq = 0, sClusterMaxFreq = 0, mClusterTopFreq = 0,
+      pcpuMaxFreq = 0;
   // M-cluster (M5+) accumulators
   double mClusterActiveSum = 0;
   int mClusterFreqMax = 0;
@@ -3300,6 +3771,12 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   int64_t amcExactDcsReadBytes = 0;
   int64_t amcExactDcsWriteBytes = 0;
   int64_t amcExactDcsCombinedBytes = 0;
+  int64_t amcTotalDcsReadBytes = 0;
+  int64_t amcTotalDcsWriteBytes = 0;
+  int64_t amcTotalDcsCombinedBytes = 0;
+  int64_t amcPrimDcsReadBytes = 0;
+  int64_t amcPrimDcsWriteBytes = 0;
+  int64_t amcPrimDcsCombinedBytes = 0;
   int64_t amcPartitionDcsReadBytes = 0;
   int64_t amcPartitionDcsWriteBytes = 0;
   int64_t amcPartitionDcsCombinedBytes = 0;
@@ -3309,6 +3786,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   int64_t amcRequestWriteBytes = 0;
   int hasAmcExactDcsDirectional = 0;
   int hasAmcExactDcsCombined = 0;
+  int hasAmcTotalDcsDirectional = 0;
+  int hasAmcTotalDcsCombined = 0;
+  int hasAmcPrimDcsDirectional = 0;
+  int hasAmcPrimDcsCombined = 0;
   int hasAmcPartitionDcsDirectional = 0;
   int hasAmcPartitionDcsCombined = 0;
   int hasAmcClientDcs = 0;
@@ -3320,6 +3801,11 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   int64_t amcAneWriteBytes = 0;
   double cpuTotalEnergyW = 0;
   double cpuTypedEnergyW = 0;
+  // AppleCLPC "CPU Energy" and "ANE" reports, see clpc_keys.h
+  double clpcCpuW = 0;
+  double clpcAneW = 0;
+  double clpcChipW = 0;
+  double clpcDcsW = 0;
   // Per-block vs aggregate buckets for GPU/ANE/DRAM energy (mirrors the CPU
   // naming-generation buckets): if an OS ever exposes a legacy per-block
   // channel set AND a newer aggregate alias simultaneously, summing both
@@ -3340,6 +3826,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   int aneBwCount = 0;
   PmpKeyedMax pmpCpu[PMP_KEYED_MAX];
   int pmpCpuCount = 0;
+  // Per-die AMCC histograms. Keyed by group+channel so PMP0/AMCC0 and
+  // PMP1/AMCC1 sum, while a re-merged duplicate of one channel does not.
+  PmpKeyedMax pmpDram[PMP_KEYED_MAX];
+  int pmpDramCount = 0;
 
   for (CFIndex i = 0; i < count; i++) {
     CFDictionaryRef item = (CFDictionaryRef)CFArrayGetValueAtIndex(channels, i);
@@ -3359,6 +3849,27 @@ PowerMetrics samplePowerMetrics(int durationMs) {
     char chn[256] = {0};
     CFStringGetCString(groupRef, grp, sizeof(grp), kCFStringEncodingUTF8);
     CFStringGetCString(channelRef, chn, sizeof(chn), kCFStringEncodingUTF8);
+
+    if (strcmp(grp, CLPC_GROUP) == 0) {
+      // max, not sum: a re-merge of the channel set can list a report twice.
+      double w = clpcEnergyWatts(item, grp, chn, CLPC_CPU_ENERGY_NAME,
+                                 sampleDurationMs);
+      if (w > clpcCpuW)
+        clpcCpuW = w;
+      w = clpcEnergyWatts(item, grp, chn, CLPC_ANE_ENERGY_NAME,
+                          sampleDurationMs);
+      if (w > clpcAneW)
+        clpcAneW = w;
+      w = clpcEnergyWatts(item, grp, chn, CLPC_CHIP_ENERGY_NAME,
+                          sampleDurationMs);
+      if (w > clpcChipW)
+        clpcChipW = w;
+      w = clpcEnergyWatts(item, grp, chn, CLPC_DCS_ENERGY_NAME,
+                          sampleDurationMs);
+      if (w > clpcDcsW)
+        clpcDcsW = w;
+      continue;
+    }
 
     if (strcmp(grp, "Energy Model") == 0 ||
         strcmp(grp, "Energy Counters") == 0) {
@@ -3460,16 +3971,16 @@ PowerMetrics samplePowerMetrics(int durationMs) {
         if (strcmp(sub, "CPU Complex Performance States") != 0)
           continue;
 
-        // Check MCPU first — on M5+ chips, MCPU0/MCPU1 contain "CPU0"/"CPU1"
-        // which would falsely match the E-cluster/P-cluster fallbacks.
-        int isMCluster = (strstr(chn, "MCPU") != NULL);
-        int isSCluster = (strstr(chn, "SCPU") != NULL);
+        int isMCluster = (strstr(chn, "MCPU") != NULL) ||
+                         isAccClusterChannel(chn, "MACC");
+        int isSCluster = (strstr(chn, "SCPU") != NULL) ||
+                         isAccClusterChannel(chn, "SACC");
 
-        // E-Cluster: ECPU (M1-M4), or legacy CPU0 fallback (but NOT MCPU0)
         int isECluster = (strstr(chn, "ECPU") != NULL) ||
+                         isAccClusterChannel(chn, "EACC") ||
                          (!isMCluster && strcmp(chn, "CPU0") == 0);
-        // P-Cluster: PCPU (all chips), or legacy CPU1 fallback (but NOT MCPU1)
         int isPCluster = (strstr(chn, "PCPU") != NULL) ||
+                         isAccClusterChannel(chn, "PACC") ||
                          (!isMCluster && strcmp(chn, "CPU1") == 0);
 
         if (isECluster || isPCluster || isSCluster || isMCluster) {
@@ -3477,6 +3988,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
           int64_t totalTime = 0;
           int64_t activeTime = 0;
           double weightedFreq = 0;
+          int chanMaxFreq = 0;
 
           for (int32_t s = 0; s < stateCount; s++) {
             int64_t residency = IOReportStateGetResidency(item, s);
@@ -3488,7 +4000,8 @@ PowerMetrics samplePowerMetrics(int durationMs) {
               CFStringGetCString(stateName, nameBuf, sizeof(nameBuf),
                                  kCFStringEncodingUTF8);
 
-              if (strcmp(nameBuf, "OFF") != 0 && strcmp(nameBuf, "IDLE") != 0) {
+              if (strcmp(nameBuf, "OFF") != 0 && strcmp(nameBuf, "IDLE") != 0 &&
+                  strcmp(nameBuf, "DOWN") != 0 && strcmp(nameBuf, "SLEEP") != 0) {
                 activeTime += residency;
 
                 int freq = 0;
@@ -3528,6 +4041,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
                   }
                 }
 
+                if (freq > chanMaxFreq) {
+                  chanMaxFreq = freq;
+                }
+
                 // Sanity check freq (usually > 300MHz)
                 if (freq > 0) {
                   weightedFreq += (double)freq * residency;
@@ -3549,6 +4066,9 @@ PowerMetrics samplePowerMetrics(int durationMs) {
               if (avgFreq > eClusterFreq) {
                 eClusterFreq = avgFreq;
               }
+              if (chanMaxFreq > eClusterMaxFreq) {
+                eClusterMaxFreq = chanMaxFreq;
+              }
               if (activePercent > eClusterActive) {
                 eClusterActive = activePercent;
               }
@@ -3559,12 +4079,18 @@ PowerMetrics samplePowerMetrics(int durationMs) {
               if (avgFreq > mClusterFreqMax) {
                 mClusterFreqMax = avgFreq;
               }
+              if (chanMaxFreq > mClusterTopFreq) {
+                mClusterTopFreq = chanMaxFreq;
+              }
             } else if (isPCluster) {
               // PCPU — on M1-M4 this is the Performance cluster,
               // on M5+ this is the Super cluster. Take max across clusters
               // (multi-die chips have P0, P1, P2, P3).
               if (avgFreq > pcpuFreq) {
                 pcpuFreq = avgFreq;
+              }
+              if (chanMaxFreq > pcpuMaxFreq) {
+                pcpuMaxFreq = chanMaxFreq;
               }
               if (activePercent > pcpuActive) {
                 pcpuActive = activePercent;
@@ -3573,6 +4099,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
             } else if (isSCluster) {
               sClusterActive = activePercent;
               sClusterFreq = avgFreq;
+              sClusterMaxFreq = chanMaxFreq;
             }
           }
         }
@@ -3610,6 +4137,28 @@ PowerMetrics samplePowerMetrics(int durationMs) {
           amcExactDcsCombinedBytes += val;
           hasAmcExactDcsCombined = 1;
         }
+      } else if (isTotalDCSChannel(chn)) {
+        if (direction == 1) {
+          amcTotalDcsReadBytes += val;
+          hasAmcTotalDcsDirectional = 1;
+        } else if (direction == 2) {
+          amcTotalDcsWriteBytes += val;
+          hasAmcTotalDcsDirectional = 1;
+        } else {
+          amcTotalDcsCombinedBytes += val;
+          hasAmcTotalDcsCombined = 1;
+        }
+      } else if (isPrimAggregateDCSChannel(chn)) {
+        if (direction == 1) {
+          amcPrimDcsReadBytes += val;
+          hasAmcPrimDcsDirectional = 1;
+        } else if (direction == 2) {
+          amcPrimDcsWriteBytes += val;
+          hasAmcPrimDcsDirectional = 1;
+        } else {
+          amcPrimDcsCombinedBytes += val;
+          hasAmcPrimDcsCombined = 1;
+        }
       } else if (isPartitionDCSChannel(chn)) {
         if (direction == 1) {
           amcPartitionDcsReadBytes += val;
@@ -3646,7 +4195,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
       }
       if (isPmpCpuPowerChannel(sub, chn) && IOReportStateGetCount(item) > 1) {
         pmpKeyedMaxRecord(pmpCpu, &pmpCpuCount, grp, chn,
-                          stateBinAverage(item, true), 0);
+                          statePowerBinAverage(item), 0);
       }
       if (strcmp(sub, "DRAM BW") == 0) {
         int64_t val = IOReportSimpleGetIntegerValue(item, 0);
@@ -3660,28 +4209,16 @@ PowerMetrics samplePowerMetrics(int durationMs) {
           }
         }
       }
-      // M4 Pro / M4 Max: PMP "DCS BW" / "AMCC RD|WR|RD+WR" are 32-bucket
-      // rate histograms ("  16GB/s".."512GB/s"), not byte accumulators.
-      // IOReportSimpleGetIntegerValue returns INT64_MIN on them. AMCC is
-      // the memory-controller aggregate — do not sum PACC/EACC/AGX agent
-      // histograms or they double-count. Bucket 0 is an underflow bin
-      // (histogramAvgGBs counts it as 0), otherwise idle is a phantom
-      // 16 GB/s. max, not +=, in case a PMP re-merge duplicates the channel.
+      // DCS BW AMCC rate histograms, not byte counters.
+      // "AMCC RD+WR" on one die; "AMCC0"/"AMCC1" on M3 Ultra (PMP0/PMP1).
+      // Those are separate controllers and are summed after the loop.
       if (isAmccDcsBwChannel(sub, chn)) {
         double avgGBs = histogramAvgGBs(item);
         if (avgGBs >= 0.0) {
           int64_t bytes = histogramBytesOverWindow(
               avgGBs, durationMs, metrics.actualDurationNs);
-          if (strcmp(chn, "AMCC RD+WR") == 0) {
-            if (bytes > pmpDramCombinedBytes)
-              pmpDramCombinedBytes = bytes;
-          } else if (strcmp(chn, "AMCC RD") == 0) {
-            if (bytes > pmpDramReadBytes)
-              pmpDramReadBytes = bytes;
-          } else if (strcmp(chn, "AMCC WR") == 0) {
-            if (bytes > pmpDramWriteBytes)
-              pmpDramWriteBytes = bytes;
-          }
+          pmpKeyedMaxRecord(pmpDram, &pmpDramCount, grp, chn, (double)bytes,
+                            amccDcsBwDirection(chn));
         }
       }
       // ANE on macOS 27+ / M5: every PMP ANE channel is a STATE channel
@@ -3764,7 +4301,12 @@ PowerMetrics samplePowerMetrics(int durationMs) {
         // under full Foundation Models load — handle it as the combined total.
         if (stateCount > 1 && strcmp(sub, "AF BW") == 0 &&
             isAneBwDirectionChannel(chn)) {
-          double avgGBs = stateBinAverage(item, false);
+          // The lowest bin counts as 0, as it does for the DRAM histograms:
+          // it is the floor bin, where an idle link sits. Read at its label
+          // it gave an M5 Max 8 GB/s of ANE traffic (2 GB/s for each of two
+          // links, read and write) for as long as the engine was awake,
+          // whether or not anything moved.
+          double avgGBs = stateBinAverage(item, true);
           if (avgGBs > 0) {
             // Scale by the measured sample window (actualDurationNs), not the
             // requested durationMs: Go divides these bytes by the measured
@@ -3793,32 +4335,49 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   pmpAneWriteBytes += (int64_t)pmpKeyedMaxSum(aneBw, aneBwCount, ANE_BW_WRITE);
   pmpAneCombinedBytes +=
       (int64_t)pmpKeyedMaxSum(aneBw, aneBwCount, ANE_BW_COMBINED);
+  pmpDramReadBytes +=
+      (int64_t)pmpKeyedMaxSum(pmpDram, pmpDramCount, AMCC_BW_READ);
+  pmpDramWriteBytes +=
+      (int64_t)pmpKeyedMaxSum(pmpDram, pmpDramCount, AMCC_BW_WRITE);
+  pmpDramCombinedBytes +=
+      (int64_t)pmpKeyedMaxSum(pmpDram, pmpDramCount, AMCC_BW_COMBINED);
 
   // Post-loop: assign accumulated CPU cluster metrics to final metrics.
   // On M5+ chips (mClusterCount > 0): MCPU = Performance (pCluster), PCPU = Super (sCluster).
   // On M1-M4 chips (mClusterCount == 0): PCPU = Performance (pCluster), ECPU = Efficiency (eCluster).
   metrics.eClusterActive = eClusterActive;
   metrics.eClusterFreqMHz = eClusterFreq;
+  metrics.eClusterMaxFreqMHz = eClusterMaxFreq;
 
   if (mClusterCount > 0) {
     // M5+ chip: MCPU average -> pCluster, PCPU -> sCluster
     metrics.pClusterActive = mClusterActiveSum / mClusterCount;
     metrics.pClusterFreqMHz = mClusterFreqMax;
+    metrics.pClusterMaxFreqMHz = mClusterTopFreq;
     if (hasPCPU) {
       metrics.sClusterActive = pcpuActive;
       metrics.sClusterFreqMHz = pcpuFreq;
+      metrics.sClusterMaxFreqMHz = pcpuMaxFreq;
     } else {
       metrics.sClusterActive = sClusterActive;
       metrics.sClusterFreqMHz = sClusterFreq;
+      metrics.sClusterMaxFreqMHz = sClusterMaxFreq;
     }
   } else {
-    // M1-M4: PCPU -> pCluster, SCPU -> sCluster (if present)
     if (hasPCPU) {
       metrics.pClusterActive = pcpuActive;
       metrics.pClusterFreqMHz = pcpuFreq;
+      metrics.pClusterMaxFreqMHz = pcpuMaxFreq;
     }
-    metrics.sClusterActive = sClusterActive;
-    metrics.sClusterFreqMHz = sClusterFreq;
+    if (sClusterFreq == 0 && sClusterMaxFreq == 0 && hasPCPU && g_expected_scores > 0) {
+      metrics.sClusterActive = pcpuActive;
+      metrics.sClusterFreqMHz = pcpuFreq;
+      metrics.sClusterMaxFreqMHz = pcpuMaxFreq;
+    } else {
+      metrics.sClusterActive = sClusterActive;
+      metrics.sClusterFreqMHz = sClusterFreq;
+      metrics.sClusterMaxFreqMHz = sClusterMaxFreq;
+    }
   }
 
   // Prefer whole-CPU energy totals; fall back to the sum of cluster-type
@@ -3835,12 +4394,33 @@ PowerMetrics samplePowerMetrics(int durationMs) {
     g_energyModelCpuGated = true;
   if (g_energyModelCpuGated)
     metrics.cpuPower = pmpCpuW;
+  // The CLPC counter is the energy the driver itself accounts to the CPU,
+  // the figure powermetrics prints, so it wins over both sources above: the
+  // gated Energy Model counters and the PMP histograms, which only say which
+  // 2 W bin each cluster was in. It reads 0 only when the report is not
+  // served, never for a CPU that is running this code.
+  if (clpcCpuW > 0 && clpcCpuW < kMaxPlausiblePowerWatts)
+    metrics.cpuPower = clpcCpuW;
   // GPU: "GPU Energy" is the canonical channel; the bare "GPU" alias is used
   // only when the canonical one produced nothing.
   metrics.gpuPower += (gpuEnergyNamedW > 0) ? gpuEnergyNamedW : gpuEnergyAliasW;
   // ANE/DRAM: per-block counters (summed across dies) are canonical; the
   // aggregate "... Energy" aliases apply only when no block produced data.
   metrics.anePower += (aneBlockEnergyW > 0) ? aneBlockEnergyW : aneNamedEnergyW;
+  // The Energy Model ANE counters are gated on macOS 27 the same way and
+  // have no histogram to fall back to, so there ANE power read 0 whatever
+  // the engine did. The CLPC counter is 0 while the engine is idle, which is
+  // also what the line above then gives.
+  if (clpcAneW > 0 && clpcAneW < kMaxPlausiblePowerWatts)
+    metrics.anePower = clpcAneW;
+  // The whole chip, by the driver's own account: the blocks above and those
+  // that have no counter of their own. 0 where the report is not known.
+  if (clpcChipW > 0 && clpcChipW < kMaxPlausiblePowerWatts)
+    metrics.chipPower = clpcChipW;
+  // The memory controller. Kept apart from dramPower, which is the memory
+  // itself and has sources of its own.
+  if (clpcDcsW > 0 && clpcDcsW < kMaxPlausiblePowerWatts)
+    metrics.dcsPower = clpcDcsW;
   metrics.dramPower += (dramBlockEnergyW > 0) ? dramBlockEnergyW : dramNamedEnergyW;
   // Same gating as the CPU counters above: latch the SMC DRAM keys on the
   // first sample where the Energy Model reads 0 but SMC shows DRAM power.
@@ -3852,19 +4432,31 @@ PowerMetrics samplePowerMetrics(int durationMs) {
       metrics.dramPower = smcDramW;
   }
 
-  if (hasAmcExactDcsDirectional) {
+  if (amcExactDcsReadBytes + amcExactDcsWriteBytes > 0) {
     metrics.dramReadBytes = amcExactDcsReadBytes;
     metrics.dramWriteBytes = amcExactDcsWriteBytes;
-  } else if (hasAmcExactDcsCombined) {
+  } else if (amcExactDcsCombinedBytes > 0) {
     metrics.dramReadBytes = amcExactDcsCombinedBytes / 2;
     metrics.dramWriteBytes = amcExactDcsCombinedBytes - metrics.dramReadBytes;
-  } else if (hasAmcPartitionDcsDirectional) {
+  } else if (amcTotalDcsReadBytes + amcTotalDcsWriteBytes > 0) {
+    metrics.dramReadBytes = amcTotalDcsReadBytes;
+    metrics.dramWriteBytes = amcTotalDcsWriteBytes;
+  } else if (amcTotalDcsCombinedBytes > 0) {
+    metrics.dramReadBytes = amcTotalDcsCombinedBytes / 2;
+    metrics.dramWriteBytes = amcTotalDcsCombinedBytes - metrics.dramReadBytes;
+  } else if (amcPrimDcsReadBytes + amcPrimDcsWriteBytes > 0) {
+    metrics.dramReadBytes = amcPrimDcsReadBytes;
+    metrics.dramWriteBytes = amcPrimDcsWriteBytes;
+  } else if (amcPrimDcsCombinedBytes > 0) {
+    metrics.dramReadBytes = amcPrimDcsCombinedBytes / 2;
+    metrics.dramWriteBytes = amcPrimDcsCombinedBytes - metrics.dramReadBytes;
+  } else if (amcPartitionDcsReadBytes + amcPartitionDcsWriteBytes > 0) {
     metrics.dramReadBytes = amcPartitionDcsReadBytes;
     metrics.dramWriteBytes = amcPartitionDcsWriteBytes;
-  } else if (hasAmcPartitionDcsCombined) {
+  } else if (amcPartitionDcsCombinedBytes > 0) {
     metrics.dramReadBytes = amcPartitionDcsCombinedBytes / 2;
     metrics.dramWriteBytes = amcPartitionDcsCombinedBytes - metrics.dramReadBytes;
-  } else if (hasAmcClientDcs) {
+  } else if (amcClientDcsReadBytes + amcClientDcsWriteBytes > 0) {
     metrics.dramReadBytes = amcClientDcsReadBytes;
     metrics.dramWriteBytes = amcClientDcsWriteBytes;
   }
@@ -3886,6 +4478,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
 
   int hasDirectDramSource = hasAmcExactDcsDirectional ||
                             hasAmcExactDcsCombined ||
+                            hasAmcTotalDcsDirectional ||
+                            hasAmcTotalDcsCombined ||
+                            hasAmcPrimDcsDirectional ||
+                            hasAmcPrimDcsCombined ||
                             hasAmcPartitionDcsDirectional ||
                             hasAmcPartitionDcsCombined ||
                             hasAmcClientDcs;
@@ -3907,11 +4503,19 @@ PowerMetrics samplePowerMetrics(int durationMs) {
         g_direct_dram_bw_zero_samples++;
 
       if (g_direct_dram_bw_zero_samples >= 3 && fallbackTrafficLikely) {
+        int hadPmpAttempted = g_pmp_channels_attempted;
         g_dram_bw_fallback_enabled = 1;
         ensurePMPDramChannels();
-        startBgCalibrationOnce();
+        if (hadPmpAttempted && !g_pmp_dram_seen && g_direct_dram_bw_zero_samples >= 5) {
+          startBgCalibrationOnce();
+        }
       }
     }
+  }
+
+  if (pmpDramCount > 0 || pmpDramReadBytes > 0 || pmpDramWriteBytes > 0 ||
+      pmpDramCombinedBytes > 0) {
+    g_pmp_dram_seen = 1;
   }
 
   int allowDramFallback =
@@ -3943,12 +4547,12 @@ PowerMetrics samplePowerMetrics(int durationMs) {
     }
   }
 
-  if (!g_direct_dram_bw_available &&
+  if (!g_direct_dram_bw_available && !g_pmp_dram_seen &&
       metrics.dramReadBytes == 0 && metrics.dramWriteBytes == 0 &&
       fallbackTrafficLikely) {
     if (g_direct_dram_bw_zero_samples < 1000000)
       g_direct_dram_bw_zero_samples++;
-    if (g_direct_dram_bw_zero_samples >= 3)
+    if (g_direct_dram_bw_zero_samples >= 5)
       startBgCalibrationOnce();
   }
 
@@ -3984,7 +4588,8 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   // real %/GB-s display is kept (maintainer preference for layout 19), and the
   // exclave binary ON/idle treatment only applies in this last-resort case.
   bool haveAneBandwidth = (metrics.aneReadBytes + metrics.aneWriteBytes) > 0;
-  if (!sawAneUtilChannel && !haveAneBandwidth && anePowerStatePct >= 0.0) {
+  if (!sawAneUtilChannel && !haveAneBandwidth && metrics.anePower <= 0 &&
+      anePowerStatePct >= 0.0) {
     metrics.aneActive = anePowerStatePct;
     metrics.aneIsPowerState = 1; // signal the UI to label this "powered", not a %
     metrics.aneIsExclave = aneExclaveDetected; // binary ON/idle only here
@@ -4032,9 +4637,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
     metrics.dramWriteBytes = amcRequestWriteBytes;
   }
 
-  // ANE power is taken strictly from the Energy Model "ANE" channel (if present
-  // and non-zero). On macOS 27 / M5 it reads 0 for on-device inference; no
-  // synthetic or invented power is reported — only actual IOReport numbers.
+  // ANE power is taken from the AppleCLPC "ANE" energy report where it is
+  // known (see clpc_keys.h), else from the Energy Model "ANE" channel, which
+  // on macOS 27 / M5 reads 0 for on-device inference; no synthetic or
+  // invented power is reported — only actual IOReport numbers.
   // ANE utilization %% comes from the PMP ANE-AF-BW / ANE-DCS-BW floor
   // residencies parsed above (sawAnePmpActivity tracks positive evidence).
 
@@ -4043,7 +4649,15 @@ PowerMetrics samplePowerMetrics(int durationMs) {
 
   if (g_smcConn) {
     metrics.systemPower = readSystemPower(g_smcConn);
+    metrics.displayPower = readDisplayBacklightPower(g_smcConn);
+    metrics.ssdPower = readOptionalSMCPower(g_smcConn, "PN00", 0);
+    metrics.keyboardPower =
+        MAX(0.0, readOptionalSMCPower(g_smcConn, "P5SR", 1) -
+                     kKeyboardRailIdleWatts);
   }
+
+  metrics.displayOn = builtinDisplayIsOn();
+  metrics.wifiAwake = readWifiAwakeShare();
 
   // Read fan data
   metrics.fanCount = readFanInfo(metrics.fans, 8);
@@ -4055,6 +4669,28 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   // Use HID for a category ONLY if it provides >= expected physical cores.
   // Otherwise fall back to SMC (with category-aware 10°C threshold).
   // This prevents M2 Max's incomplete/garbage HID from replacing good SMC data.
+
+  static int smcTempTick = 0;
+  int refreshSlowSensors = (smcTempTick % 5 == 0);  // Refresh every 5th tick
+  smcTempTick++;
+
+  // Steps 4 and 5 build only the full sensor list. Every key is an SMC round
+  // trip: on an M4 Max this loop was over a third of mactop's sampling time
+  // while the other layouts showed just the CPU/GPU averages read below.
+  // When the list is shown again, refresh the slow sensors at once instead of
+  // showing values from before the switch.
+  static int prevFullTempList = 0;
+  int fullTempList = g_wantAllTemps;
+  if (!fullTempList) {
+    refreshSlowSensors = 0;
+  } else if (!prevFullTempList) {
+    refreshSlowSensors = 1;
+  }
+  prevFullTempList = fullTempList;
+
+  if (refreshSlowSensors) {
+    readNVMeSMARTTemps();
+  }
 
   // Step 1: Read HID per-core sensors and get per-category counts
   temp_sensor_t hidSensors[64];
@@ -4137,11 +4773,8 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   // Step 4: Add SMC sensors, skipping categories already covered by HID.
   // Tiered caching: slow-changing sensors (Ambient, Board, SSD, VRM, etc.)
   // are only read from SMC every 5th tick to reduce IPC overhead.
-  static int smcTempTick = 0;
-  int refreshSlowSensors = (smcTempTick % 5 == 0);  // Refresh every 5th tick
-  smcTempTick++;
 
-  for (int i = 0; i < g_all_temp_sensor_count && validSensorCount < 512; i++) {
+  for (int i = 0; fullTempList && i < g_all_temp_sensor_count && validSensorCount < 512; i++) {
     char k1 = g_all_temp_sensors[i].key[1];
 
     // Check if this SMC key's category is already covered by HID
@@ -4183,10 +4816,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
 
   // Step 5: Append NVMe SMART temperatures.
   // Uses the same slow-sensor tick as SMC environmental sensors.
-  if (refreshSlowSensors) {
-    readNVMeSMARTTemps();
-  }
-  for (int i = 0; i < g_nvme_temp_count && validSensorCount < 512; i++) {
+  for (int i = 0; fullTempList && i < g_nvme_temp_count && validSensorCount < 512; i++) {
     metrics.temps[validSensorCount++] = g_nvme_temps[i];
   }
 
@@ -4209,6 +4839,7 @@ void cleanupIOReport() {
   g_direct_dram_bw_zero_samples = 0;
   g_dram_bw_fallback_enabled = 0;
   g_pmp_channels_attempted = 0;
+  g_pmp_dram_seen = 0;
   g_bg_calibration_started = 0;
   g_dramPowerFloorW = 0.0;
   g_dram_power_calibrated = 0;
