@@ -26,53 +26,51 @@ var (
 	lastTBNetStats      map[string]NativeNetMetric
 	lastTBNetUpdateTime time.Time
 	tbBridgeMembers     map[string]bool // Cached bridge member interfaces
-	tbBridgeMembersInit bool
+	tbBridgeMembersOnce sync.Once
 )
 
 // getTBBridgeMembers returns the interface names that are Thunderbolt network interfaces
 func getTBBridgeMembers() map[string]bool {
-	if tbBridgeMembersInit {
-		return tbBridgeMembers
-	}
+	tbBridgeMembersOnce.Do(func() {
+		members := make(map[string]bool)
 
-	tbBridgeMembers = make(map[string]bool)
-
-	cmd := exec.Command("ifconfig", "bridge0")
-	out, err := cmd.Output()
-	if err == nil {
-		tbBridgeMembers["bridge0"] = true
-		for line := range strings.Lines(string(out)) {
-			line = strings.TrimSpace(line)
-			if strings.HasPrefix(line, "member:") {
-				parts := strings.Fields(line)
-				if len(parts) >= 2 {
-					tbBridgeMembers[parts[1]] = true
+		cmd := exec.Command("ifconfig", "bridge0")
+		out, err := cmd.Output()
+		if err == nil {
+			members["bridge0"] = true
+			for line := range strings.Lines(string(out)) {
+				line = strings.TrimSpace(line)
+				if strings.HasPrefix(line, "member:") {
+					parts := strings.Fields(line)
+					if len(parts) >= 2 {
+						members[parts[1]] = true
+					}
 				}
 			}
 		}
-	}
 
-	cmd2 := exec.Command("networksetup", "-listallhardwareports")
-	out2, err := cmd2.Output()
-	if err == nil {
-		lines := strings.Split(string(out2), "\n")
-		for i, line := range lines {
-			if strings.Contains(line, "Thunderbolt") {
-				// Next line should have "Device: enX"
-				if i+1 < len(lines) {
-					deviceLine := lines[i+1]
-					if strings.HasPrefix(deviceLine, "Device:") {
-						parts := strings.Fields(deviceLine)
-						if len(parts) >= 2 {
-							tbBridgeMembers[parts[1]] = true
+		cmd2 := exec.Command("networksetup", "-listallhardwareports")
+		out2, err := cmd2.Output()
+		if err == nil {
+			lines := strings.Split(string(out2), "\n")
+			for i, line := range lines {
+				if strings.Contains(line, "Thunderbolt") {
+					// Next line should have "Device: enX"
+					if i+1 < len(lines) {
+						deviceLine := lines[i+1]
+						if strings.HasPrefix(deviceLine, "Device:") {
+							parts := strings.Fields(deviceLine)
+							if len(parts) >= 2 {
+								members[parts[1]] = true
+							}
 						}
 					}
 				}
 			}
 		}
-	}
 
-	tbBridgeMembersInit = true
+		tbBridgeMembers = members
+	})
 	return tbBridgeMembers
 }
 
