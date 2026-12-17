@@ -102,6 +102,7 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"time"
 	"unsafe"
 
 	"github.com/metaspartan/mactop/v2/internal/i18n"
@@ -185,9 +186,28 @@ func batteryStateLabel(bat BatteryInfo) string {
 	}
 }
 
+var (
+	batteryInfoMu     sync.Mutex
+	batteryInfoCached BatteryInfo
+	batteryInfoAt     time.Time
+)
+
+// cachedBatteryInfo is GetBatteryInfo for the render path, read at most once
+// per powerSupplyTTL: every read is an IOPowerSources plus an IORegistry round
+// trip (~0.8 ms, see df3e8f5), and the battery line changes slowly.
+func cachedBatteryInfo() BatteryInfo {
+	batteryInfoMu.Lock()
+	defer batteryInfoMu.Unlock()
+	if batteryInfoAt.IsZero() || time.Since(batteryInfoAt) >= powerSupplyTTL {
+		batteryInfoCached = GetBatteryInfo()
+		batteryInfoAt = time.Now()
+	}
+	return batteryInfoCached
+}
+
 // formatBatteryLine returns "Battery: 87% (charging, 45.2 W)" or empty string if no battery.
 func formatBatteryLine() string {
-	bat := GetBatteryInfo()
+	bat := cachedBatteryInfo()
 	if !bat.Displayable() {
 		return ""
 	}
