@@ -221,6 +221,7 @@ static int g_direct_dram_bw_available = 0;
 static int g_direct_dram_bw_zero_samples = 0;
 static int g_dram_bw_fallback_enabled = 0;
 static int g_pmp_channels_attempted = 0;
+static int g_pmp_dram_seen = 0;
 static int g_bg_calibration_started = 0;
 static double g_dramPowerFloorW = 0.0;
 static int g_dram_power_calibrated = 0;
@@ -1566,6 +1567,7 @@ int initIOReport() {
   g_direct_dram_bw_zero_samples = 0;
   g_dram_bw_fallback_enabled = 0;
   g_pmp_channels_attempted = 0;
+  g_pmp_dram_seen = 0;
   g_bg_calibration_started = 0;
   g_dramPowerFloorW = 0.0;
   g_dram_power_calibrated = 0;
@@ -3998,7 +4000,8 @@ PowerMetrics samplePowerMetrics(int durationMs) {
               CFStringGetCString(stateName, nameBuf, sizeof(nameBuf),
                                  kCFStringEncodingUTF8);
 
-              if (strcmp(nameBuf, "OFF") != 0 && strcmp(nameBuf, "IDLE") != 0) {
+              if (strcmp(nameBuf, "OFF") != 0 && strcmp(nameBuf, "IDLE") != 0 &&
+                  strcmp(nameBuf, "DOWN") != 0 && strcmp(nameBuf, "SLEEP") != 0) {
                 activeTime += residency;
 
                 int freq = 0;
@@ -4500,11 +4503,19 @@ PowerMetrics samplePowerMetrics(int durationMs) {
         g_direct_dram_bw_zero_samples++;
 
       if (g_direct_dram_bw_zero_samples >= 3 && fallbackTrafficLikely) {
+        int hadPmpAttempted = g_pmp_channels_attempted;
         g_dram_bw_fallback_enabled = 1;
         ensurePMPDramChannels();
-        startBgCalibrationOnce();
+        if (hadPmpAttempted && !g_pmp_dram_seen && g_direct_dram_bw_zero_samples >= 5) {
+          startBgCalibrationOnce();
+        }
       }
     }
+  }
+
+  if (pmpDramCount > 0 || pmpDramReadBytes > 0 || pmpDramWriteBytes > 0 ||
+      pmpDramCombinedBytes > 0) {
+    g_pmp_dram_seen = 1;
   }
 
   int allowDramFallback =
@@ -4536,12 +4547,12 @@ PowerMetrics samplePowerMetrics(int durationMs) {
     }
   }
 
-  if (!g_direct_dram_bw_available &&
+  if (!g_direct_dram_bw_available && !g_pmp_dram_seen &&
       metrics.dramReadBytes == 0 && metrics.dramWriteBytes == 0 &&
       fallbackTrafficLikely) {
     if (g_direct_dram_bw_zero_samples < 1000000)
       g_direct_dram_bw_zero_samples++;
-    if (g_direct_dram_bw_zero_samples >= 3)
+    if (g_direct_dram_bw_zero_samples >= 5)
       startBgCalibrationOnce();
   }
 
@@ -4827,6 +4838,7 @@ void cleanupIOReport() {
   g_direct_dram_bw_zero_samples = 0;
   g_dram_bw_fallback_enabled = 0;
   g_pmp_channels_attempted = 0;
+  g_pmp_dram_seen = 0;
   g_bg_calibration_started = 0;
   g_dramPowerFloorW = 0.0;
   g_dram_power_calibrated = 0;
