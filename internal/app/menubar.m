@@ -115,6 +115,7 @@ typedef struct {
   char ane_color[8];
   char mem_color[8];
   char label_color[8];
+  char bar_order[64];
 } menubar_config_t;
 
 // Go callback for persisting settings
@@ -172,6 +173,7 @@ static menubar_config_t g_config = {
     .ane_color = "",
     .mem_color = "",
     .label_color = "",
+    .bar_order = "cpu,gpu,ane,memory",
 };
 
 // ---- History ----
@@ -1341,7 +1343,7 @@ static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
                                  width:chipW];
 
   CGFloat footerY = colorY + colorCardH + 16;
-  NSButton *resetBtn = [NSButton buttonWithTitle:@"Reset Defaults"
+  NSButton *resetBtn = [NSButton buttonWithTitle:localize(@"Menu_ResetDefaults")
                                           target:self
                                           action:@selector(resetDefaults:)];
   resetBtn.bezelStyle = NSBezelStylePush;
@@ -1393,6 +1395,7 @@ static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
   g_config.ane_color[0] = '\0';
   g_config.mem_color[0] = '\0';
   g_config.label_color[0] = '\0';
+  strlcpy(g_config.bar_order, "cpu,gpu,ane,memory", sizeof(g_config.bar_order));
   [self syncUI];
   refreshAllMenuColors();
   persistConfig();
@@ -2109,33 +2112,67 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   CGFloat barY = (h - barH) / 2.0;
   CGFloat x = 2;
 
-  if (g_config.show_cpu) {
-    drawHBar(@"C", cpu, cpuColor(), x, (h - cpuBarH) / 2.0, cpuBarW, cpuBarH,
-             g_config.show_percent, cores, splitCores ? coreCount : 0,
-             (bar_base_t){cpuBase, splitCores ? coresBase : NULL, NO, NO,
-                          clusterBars, clusterShown,
-                          coresBase ? clusterBase : NULL});
-    x += cpuSectionW + gap;
+  int barOrder[4] = {0, 1, 2, 3};
+  {
+    BOOL seen[4] = {NO, NO, NO, NO};
+    int n = 0;
+    char buf[64];
+    strlcpy(buf, g_config.bar_order[0] ? g_config.bar_order : "cpu,gpu,ane,memory",
+            sizeof(buf));
+    char *tok = strtok(buf, ",");
+    while (tok && n < 4) {
+      while (*tok == ' ')
+        tok++;
+      int id = -1;
+      if (strcasecmp(tok, "cpu") == 0)
+        id = 0;
+      else if (strcasecmp(tok, "gpu") == 0)
+        id = 1;
+      else if (strcasecmp(tok, "ane") == 0)
+        id = 2;
+      else if (strcasecmp(tok, "memory") == 0 || strcasecmp(tok, "mem") == 0 ||
+               strcasecmp(tok, "ram") == 0)
+        id = 3;
+      if (id >= 0 && !seen[id]) {
+        seen[id] = YES;
+        barOrder[n++] = id;
+      }
+      tok = strtok(NULL, ",");
+    }
+    for (int id = 0; id < 4 && n < 4; id++) {
+      if (!seen[id])
+        barOrder[n++] = id;
+    }
   }
-  if (g_config.show_gpu) {
-    g_statusAreaGradient = statusGpuAreaIsColored();
-    drawHBar(@"G", gpu, gpuColor(), x, barY, barW, barH, g_config.show_percent,
-             NULL, 0, (bar_base_t){gpuBase, NULL, g_config.gpu_area != 0});
-    g_statusAreaGradient = NO;
-    x += sectionW + gap;
-  }
-  if (g_config.show_ane) {
-    drawHBar(@"A", ane, aneColor(), x, barY, barW, barH, g_config.show_percent,
-             NULL, 0, kNoBarBase);
-    x += sectionW + gap;
-  }
-  if (g_config.show_memory) {
-    g_statusFillOverride = memoryPressureColor();
-    drawHBar(@"M", memPct, memColor(), x, barY, barW, barH,
-             g_config.show_percent, NULL, 0,
-             (bar_base_t){-1, NULL, NO, YES});
-    g_statusFillOverride = nil;
-    x += sectionW + gap;
+
+  for (int idx = 0; idx < 4; idx++) {
+    int item = barOrder[idx];
+    if (item == 0 && g_config.show_cpu) {
+      drawHBar(@"C", cpu, cpuColor(), x, (h - cpuBarH) / 2.0, cpuBarW, cpuBarH,
+               g_config.show_percent, cores, splitCores ? coreCount : 0,
+               (bar_base_t){cpuBase, splitCores ? coresBase : NULL, NO, NO,
+                            clusterBars, clusterShown,
+                            coresBase ? clusterBase : NULL});
+      x += cpuSectionW + gap;
+    } else if (item == 1 && g_config.show_gpu) {
+      g_statusAreaGradient = statusGpuAreaIsColored();
+      drawHBar(@"G", gpu, gpuColor(), x, barY, barW, barH,
+               g_config.show_percent, NULL, 0,
+               (bar_base_t){gpuBase, NULL, g_config.gpu_area != 0});
+      g_statusAreaGradient = NO;
+      x += sectionW + gap;
+    } else if (item == 2 && g_config.show_ane) {
+      drawHBar(@"A", ane, aneColor(), x, barY, barW, barH,
+               g_config.show_percent, NULL, 0, kNoBarBase);
+      x += sectionW + gap;
+    } else if (item == 3 && g_config.show_memory) {
+      g_statusFillOverride = memoryPressureColor();
+      drawHBar(@"M", memPct, memColor(), x, barY, barW, barH,
+               g_config.show_percent, NULL, 0,
+               (bar_base_t){-1, NULL, NO, YES});
+      g_statusFillOverride = nil;
+      x += sectionW + gap;
+    }
   }
 
   // Draw temperature and fans

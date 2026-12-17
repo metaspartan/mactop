@@ -107,6 +107,7 @@ typedef struct {
     char ane_color[8];
     char mem_color[8];
     char label_color[8];
+    char bar_order[64];
 } menubar_config_t;
 
 // One row of the panel's process list.
@@ -427,6 +428,7 @@ func applyMenuBarConfig() {
 	copyColorToCBuf(&ccfg.ane_color, mbCfg.ANEColor)
 	copyColorToCBuf(&ccfg.mem_color, mbCfg.MemColor)
 	copyColorToCBuf(&ccfg.label_color, mbCfg.LabelColor)
+	copyToCChars(ccfg.bar_order[:], normalizeMenuBarOrder(mbCfg.BarOrder))
 	C.setMenuBarConfig(&ccfg)
 }
 

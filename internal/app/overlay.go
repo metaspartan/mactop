@@ -68,6 +68,7 @@ typedef struct {
     char position[16];
     int show_sparklines;
     int show_header;
+    int lock_position;
     char collapsed_sections[256];
     char expanded_order[512];
 
@@ -159,6 +160,9 @@ func applyOverlayConfig(sections string) {
 	}
 	if os.Getenv("MACTOP_OVERLAY_HEADER") == "0" {
 		ccfg.show_header = 0
+	}
+	if os.Getenv("MACTOP_OVERLAY_LOCKED") == "1" {
+		ccfg.lock_position = 1
 	}
 
 	// If sections are specified via CLI, disable all then enable only requested
@@ -454,6 +458,11 @@ func startOverlayProcess() error {
 		headerVal = "0"
 	}
 
+	lockedVal := "0"
+	if overlayCfg.LockPosition != nil && *overlayCfg.LockPosition {
+		lockedVal = "1"
+	}
+
 	cmd.Env = append(os.Environ(),
 		"MACTOP_OVERLAY_SECTIONS="+overlaySections,
 		fmt.Sprintf("MACTOP_OVERLAY_OPACITY=%.2f", effectiveOpacity),
@@ -463,6 +472,7 @@ func startOverlayProcess() error {
 		"MACTOP_OVERLAY_POSITION="+effectivePosition,
 		"MACTOP_OVERLAY_SPARKLINES="+sparklinesVal,
 		"MACTOP_OVERLAY_HEADER="+headerVal,
+		"MACTOP_OVERLAY_LOCKED="+lockedVal,
 		"MACTOP_OVERLAY_COLLAPSED="+collapsedStr,
 		"MACTOP_OVERLAY_EXPANDED="+expandedStr,
 		"MACTOP_LANG="+resolvedLanguage,

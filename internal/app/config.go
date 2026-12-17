@@ -80,6 +80,7 @@ type OverlayConfig struct {
 	Position          string   `json:"position,omitempty"`
 	ShowSparklines    *bool    `json:"show_sparklines,omitempty"`
 	ShowHeader        *bool    `json:"show_header,omitempty"`
+	LockPosition      *bool    `json:"lock_position,omitempty"`
 }
 
 type AppConfig struct {
@@ -107,7 +108,28 @@ func intOrDefault(v, def int) int {
 // the config does not set one.
 const defaultMenuBarItemSpacing = 6
 
-// loadMenuBarConfig returns the menu bar config with defaults applied
+func normalizeMenuBarOrder(raw string) string {
+	canonical := []string{"cpu", "gpu", "ane", "memory"}
+	seen := map[string]bool{}
+	var out []string
+	for _, part := range strings.Split(raw, ",") {
+		k := strings.ToLower(strings.TrimSpace(part))
+		if k == "mem" || k == "ram" {
+			k = "memory"
+		}
+		if (k == "cpu" || k == "gpu" || k == "ane" || k == "memory") && !seen[k] {
+			seen[k] = true
+			out = append(out, k)
+		}
+	}
+	for _, k := range canonical {
+		if !seen[k] {
+			out = append(out, k)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
 func loadMenuBarConfig() MenuBarConfig {
 	cfg := MenuBarConfig{
 		SparklineWidth:  300,
@@ -284,6 +306,9 @@ func loadOverlayConfig() OverlayConfig {
 	}
 	if o.ShowHeader != nil {
 		cfg.ShowHeader = o.ShowHeader
+	}
+	if o.LockPosition != nil {
+		cfg.LockPosition = o.LockPosition
 	}
 	return cfg
 }

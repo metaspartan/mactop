@@ -178,6 +178,12 @@ mactop --headless --format toon
 - `--menubar`: Run as a macOS menu bar status item alongside the TUI.
 - `--no-tui`: With `--menubar` or `--overlay`, run only the menu bar item / overlay, without the terminal UI. No terminal is needed, so it can be started at login. See [Menu Bar Only](#menu-bar-only).
 - `--overlay`: Run as a floating overlay HUD window with FPS metrics. (**Requires Screen Recording permission** — see [Permissions](#permissions) below)
+- `--overlay-theme <name>`: Overlay color theme: `glass` (default), `matrix`, `cyan`, `amber`, `rose`, `mono`.
+- `--overlay-style <style>`: Overlay backdrop style: `glass` (frosted Liquid Glass, default) or `solid`.
+- `--overlay-scale <size>`: Overlay HUD size scale: `compact`, `normal` (default), `large`.
+- `--overlay-position <corner>`: Snap overlay to screen corner: `top-left` (default), `top-right`, `bottom-left`, `bottom-right`.
+- `--overlay-opacity <float>`: Overlay window opacity (`0.15`–`1.0`, default `0.88`).
+- `--overlay-sections <list>`: Comma-separated visible sections for overlay (e.g., `cpu,gpu,ane,memory`).
 - `--dump-fps`: Diagnostic tool that dumps display info, screen recording permission status, and tests CGDisplayStream at multiple output sizes. Useful for troubleshooting FPS display issues.
 - `--dump-temps`: Diagnostic: dump all raw SMC temperature keys and exit.
 - `--dump-debug`: Diagnostic: dump IOReport/HID/SMC/NVMe debug info and exit.
@@ -242,7 +248,32 @@ Without this permission, the overlay will still work but FPS and frame interval 
 
 ## Overlay Customization
 
-The overlay HUD (`--overlay`) supports customization via `~/.mactop/config.json`. You can control which metrics appear in collapsed mode, their order in expanded mode, and the overlay opacity.
+The overlay HUD (`--overlay`) can be customized live via its gear settings panel, right-click context menu (including **Lock Position** and **Quit** for `--overlay --no-tui`), CLI flags (`--overlay-theme`, `--overlay-style`, `--overlay-scale`, `--overlay-position`, `--overlay-opacity`, `--overlay-sections`), or `config.json` (`$XDG_CONFIG_HOME/mactop/config.json` if set, otherwise `~/.mactop/config.json`).
+
+### Appearance, Scale & Position
+
+```json
+{
+  "overlay": {
+    "theme": "glass",
+    "style": "glass",
+    "scale": "normal",
+    "position": "top-left",
+    "opacity": 0.88,
+    "show_sparklines": true,
+    "show_header": true,
+    "lock_position": false
+  }
+}
+```
+
+- `theme`: `glass`, `matrix`, `cyan`, `amber`, `rose`, `mono`
+- `style`: `glass` (frosted macOS backdrop) or `solid`
+- `scale`: `compact`, `normal`, `large`
+- `position`: `top-left`, `top-right`, `bottom-left`, `bottom-right`
+- `show_sparklines`: show or hide mini sparklines on CPU, GPU, and ANE rows
+- `show_header`: show or hide the top model/core header
+- `lock_position`: prevent accidental dragging (also toggleable via right-click menu)
 
 ### Collapsed Mode Sections
 
@@ -280,7 +311,7 @@ Reorder sections in expanded mode. Sections appear in the order listed:
 | `frame` | Frame interval (ms) with sparkline |
 | `cpu` | CPU usage bar with sparkline |
 | `gpu` | GPU usage bar with sparkline |
-| `ane` | ANE (Neural Engine) usage bar |
+| `ane` | ANE (Neural Engine) usage bar with sparkline |
 | `memory` | Memory usage bar |
 | `swap` | Swap usage (only shown when swap is active) |
 | `power` | Power breakdown (Package + CPU/GPU/ANE/DRAM) |

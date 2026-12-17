@@ -85,6 +85,7 @@ func TestOverlayAndMenubarUIStructParity(t *testing.T) {
 		"char position[16];",
 		"int show_sparklines;",
 		"int show_header;",
+		"int lock_position;",
 	} {
 		if !strings.Contains(string(goBytes), field) {
 			t.Errorf("overlay.go missing %q", field)
@@ -93,11 +94,29 @@ func TestOverlayAndMenubarUIStructParity(t *testing.T) {
 			t.Errorf("overlay.m missing %q", field)
 		}
 	}
+	for _, needle := range []string{
+		`getenv("XDG_CONFIG_HOME")`,
+		"- (NSMenu *)menuForEvent:(NSEvent *)event",
+		"ctxQuitOverlay:",
+		"ctxToggleLock:",
+	} {
+		if !strings.Contains(string(mBytes), needle) {
+			t.Errorf("overlay.m missing %q", needle)
+		}
+	}
+	mbGoBytes, err := os.ReadFile("menubar.go")
+	if err != nil {
+		t.Fatalf("read menubar.go: %v", err)
+	}
 	mbBytes, err := os.ReadFile("menubar.m")
 	if err != nil {
 		t.Fatalf("read menubar.m: %v", err)
 	}
+	if !strings.Contains(string(mbGoBytes), "char bar_order[64];") {
+		t.Errorf("menubar.go missing bar_order")
+	}
 	for _, needle := range []string{
+		"char bar_order[64];",
 		"MactopSettingsCardView",
 		"NSSwitch",
 		"resetDefaults:",
@@ -107,6 +126,42 @@ func TestOverlayAndMenubarUIStructParity(t *testing.T) {
 	} {
 		if !strings.Contains(string(mbBytes), needle) {
 			t.Errorf("menubar.m missing %q", needle)
+		}
+	}
+}
+
+func TestNormalizeMenuBarOrder(t *testing.T) {
+	cases := []struct {
+		in   string
+		want string
+	}{
+		{"", "cpu,gpu,ane,memory"},
+		{"memory,ane,gpu,cpu", "memory,ane,gpu,cpu"},
+		{"gpu,mem,gpu,invalid", "gpu,memory,cpu,ane"},
+		{"RAM,ANE", "memory,ane,cpu,gpu"},
+	}
+	for _, tc := range cases {
+		if got := normalizeMenuBarOrder(tc.in); got != tc.want {
+			t.Errorf("normalizeMenuBarOrder(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestNAXFP16TFLOPsEstimation(t *testing.T) {
+	for _, name := range []string{"Apple M1", "Apple M2 Ultra", "Apple M3 Max", "Apple M4 Pro", "Unknown"} {
+		if hasGPUNeuralAccelerators(name) {
+			t.Errorf("hasGPUNeuralAccelerators(%q) = true, want false", name)
+		}
+		if got := estimateNAXFP16TFLOPs(name, 10.0); got != 0 {
+			t.Errorf("estimateNAXFP16TFLOPs(%q) = %v, want 0", name, got)
+		}
+	}
+	for _, name := range []string{"Apple M5", "Apple M5 Max", "Apple M6", "Apple M7 Ultra"} {
+		if !hasGPUNeuralAccelerators(name) {
+			t.Errorf("hasGPUNeuralAccelerators(%q) = false, want true", name)
+		}
+		if got := estimateNAXFP16TFLOPs(name, 5.33); got != 21.32 {
+			t.Errorf("estimateNAXFP16TFLOPs(%q, 5.33) = %v, want 21.32", name, got)
 		}
 	}
 }

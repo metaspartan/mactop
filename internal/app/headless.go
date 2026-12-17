@@ -131,6 +131,7 @@ type HeadlessOutput struct {
 	GPUMetrics            HeadlessGPUMetrics    `json:"gpu_metrics" yaml:"gpu_metrics" xml:"GPUMetrics" toon:"gpu_metrics"`
 	TFLOPsFP32            float64               `json:"tflops_fp32" yaml:"tflops_fp32" xml:"TFLOPsFP32" toon:"tflops_fp32"`
 	TFLOPsFP16            float64               `json:"tflops_fp16" yaml:"tflops_fp16" xml:"TFLOPsFP16" toon:"tflops_fp16"`
+	TFLOPsNAXFP16         float64               `json:"tflops_nax_fp16,omitempty" yaml:"tflops_nax_fp16,omitempty" xml:"TFLOPsNAXFP16,omitempty" toon:"tflops_nax_fp16"`
 	DisplayFPS            uint32                `json:"display_fps,omitempty" yaml:"display_fps,omitempty" xml:"DisplayFPS,omitempty" toon:"display_fps"`
 	FrameIntervalMs       float64               `json:"frame_interval_ms,omitempty" yaml:"frame_interval_ms,omitempty" xml:"FrameIntervalMs,omitempty" toon:"frame_interval_ms"`
 	CoreUsages            []float64             `json:"core_usages" yaml:"core_usages" xml:"CoreUsages" toon:"core_usages"`
@@ -541,12 +542,12 @@ func collectHeadlessData(tbInfo *ThunderboltOutput, sysInfo SystemInfo) Headless
 	rdmaStatus := CheckRDMAAvailable()
 	mapRDMADevicesToBuses(rdmaStatus.Devices, tbInfo)
 
-	// Calculate TFLOPs
-	var fp32TFLOPs, fp16TFLOPs float64
+	var fp32TFLOPs, fp16TFLOPs, naxFP16TFLOPs float64
 	maxGPUFreq := GetMaxGPUFrequency()
 	if maxGPUFreq > 0 && sysInfo.GPUCoreCount > 0 {
 		fp32TFLOPs = float64(sysInfo.GPUCoreCount) * float64(maxGPUFreq) * 0.000256
 		fp16TFLOPs = fp32TFLOPs * 2
+		naxFP16TFLOPs = estimateNAXFP16TFLOPs(sysInfo.Name, fp32TFLOPs)
 	}
 
 	// Collect per-process metrics (top 20 by CPU, includes GPU time)
@@ -642,6 +643,7 @@ func collectHeadlessData(tbInfo *ThunderboltOutput, sysInfo SystemInfo) Headless
 		GPUMetrics:            HeadlessGPUMetrics{FreqMHz: int(m.GPUFreqMHz), ActivePercent: m.GPUActive},
 		TFLOPsFP32:            fp32TFLOPs,
 		TFLOPsFP16:            fp16TFLOPs,
+		TFLOPsNAXFP16:         naxFP16TFLOPs,
 		DisplayFPS:            fpsMetrics.FPS,
 		FrameIntervalMs:       fpsMetrics.FrameIntervalMs,
 		CoreUsages:            percentages,

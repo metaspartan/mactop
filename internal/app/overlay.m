@@ -90,6 +90,7 @@ typedef struct {
   char position[16];
   int show_sparklines;
   int show_header;
+  int lock_position;
   char collapsed_sections[256];
   char expanded_order[512];
   char label_fps[32];
@@ -194,6 +195,7 @@ static overlay_config_t g_overlay_config = {
     .position = "top-left",
     .show_sparklines = 1,
     .show_header = 1,
+    .lock_position = 0,
     .collapsed_sections = "fps,frame,cpu,gpu,memory",
     .expanded_order = "fps,frame,cpu,gpu,ane,memory,swap,power,bandwidth,gpu_freq,temps,thermal,fans,network",
     .label_fps = "FPS",
@@ -427,18 +429,26 @@ static void saveSettingsToConfig(void) {
   parseSectionList(g_overlay_config.collapsed_sections, g_collapsedSections, &g_collapsedCount);
   parseSectionList(g_overlay_config.expanded_order, g_expandedSections, &g_expandedCount);
 
-  // Write to ~/.mactop/config.json
-  const char *home = getenv("HOME");
-  if (!home) return;
+  NSString *configDirStr = nil;
+  const char *xdg = getenv("XDG_CONFIG_HOME");
+  if (xdg && xdg[0] == '/') {
+    configDirStr =
+        [[NSString stringWithUTF8String:xdg] stringByAppendingPathComponent:@"mactop"];
+  } else {
+    const char *home = getenv("HOME");
+    if (!home)
+      return;
+    configDirStr = [[NSString stringWithUTF8String:home]
+        stringByAppendingPathComponent:@".mactop"];
+  }
+  [[NSFileManager defaultManager] createDirectoryAtPath:configDirStr
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+  NSString *configPathStr =
+      [configDirStr stringByAppendingPathComponent:@"config.json"];
 
-  char configDir[512], configPath[512];
-  snprintf(configDir, sizeof(configDir), "%s/.mactop", home);
-  snprintf(configPath, sizeof(configPath), "%s/config.json", configDir);
-  mkdir(configDir, 0755);
-
-  // Read existing config
-  NSData *existingData = [NSData dataWithContentsOfFile:
-      [NSString stringWithUTF8String:configPath]];
+  NSData *existingData = [NSData dataWithContentsOfFile:configPathStr];
   NSMutableDictionary *config;
   if (existingData) {
     config = [NSJSONSerialization JSONObjectWithData:existingData options:NSJSONReadingMutableContainers error:nil];
@@ -473,13 +483,13 @@ static void saveSettingsToConfig(void) {
       [NSString stringWithUTF8String:g_overlay_config.position[0] ? g_overlay_config.position : "top-left"];
   overlayDict[@"show_sparklines"] = @(g_overlay_config.show_sparklines != 0);
   overlayDict[@"show_header"] = @(g_overlay_config.show_header != 0);
+  overlayDict[@"lock_position"] = @(g_overlay_config.lock_position != 0);
   config[@"overlay"] = overlayDict;
 
-  // Write back
   NSData *jsonData = [NSJSONSerialization dataWithJSONObject:config
       options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
   if (jsonData) {
-    [jsonData writeToFile:[NSString stringWithUTF8String:configPath] atomically:YES];
+    [jsonData writeToFile:configPathStr atomically:YES];
   }
 }
 
@@ -903,6 +913,7 @@ static void resetOverlayDefaults(void) {
           sizeof(g_overlay_config.position));
   g_overlay_config.show_sparklines = 1;
   g_overlay_config.show_header = 1;
+  g_overlay_config.lock_position = 0;
   strlcpy(g_overlay_config.collapsed_sections, "fps,frame,cpu,gpu,memory",
           sizeof(g_overlay_config.collapsed_sections));
   strlcpy(g_overlay_config.expanded_order,
@@ -1128,9 +1139,197 @@ static NSInteger g_opacityFlashCountdown = 0; // Show opacity indicator for N fr
     return;
   }
 
+  if (g_overlay_config.lock_position != 0)
+    return;
+
   self.dragStart = [NSEvent mouseLocation];
   self.windowStart = self.window.frame.origin;
   self.dragging = YES;
+}
+
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"mactop"];
+  NSMenuItem *expItem = [[NSMenuItem alloc]
+      initWithTitle:g_overlay_expanded ? localize(@"Overlay_CollapsedMode")
+                                       : localize(@"Overlay_ExpandedMode")
+             action:@selector(ctxToggleExpand:)
+      keyEquivalent:@""];
+  expItem.target = self;
+  [menu addItem:expItem];
+
+  NSMenuItem *setItem = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Menu_Settings")
+             action:@selector(ctxToggleSettings:)
+      keyEquivalent:@""];
+  setItem.target = self;
+  [menu addItem:setItem];
+
+  NSMenuItem *lockItem = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Overlay_LockPosition")
+             action:@selector(ctxToggleLock:)
+      keyEquivalent:@""];
+  lockItem.target = self;
+  lockItem.state = g_overlay_config.lock_position ? NSControlStateValueOn
+                                                  : NSControlStateValueOff;
+  [menu addItem:lockItem];
+
+  [menu addItem:[NSMenuItem separatorItem]];
+
+  NSMenuItem *themeRoot = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Overlay_Theme")
+             action:nil
+      keyEquivalent:@""];
+  NSMenu *themeMenu = [[NSMenu alloc] initWithTitle:localize(@"Overlay_Theme")];
+  int curTheme = overlayThemeIndex();
+  for (int i = 0; i < 6; i++) {
+    NSMenuItem *it = [[NSMenuItem alloc]
+        initWithTitle:[NSString stringWithUTF8String:kThemeLabels[i]]
+               action:@selector(ctxSelectTheme:)
+        keyEquivalent:@""];
+    it.target = self;
+    it.tag = i;
+    it.state = (i == curTheme) ? NSControlStateValueOn : NSControlStateValueOff;
+    [themeMenu addItem:it];
+  }
+  themeRoot.submenu = themeMenu;
+  [menu addItem:themeRoot];
+
+  NSMenuItem *styleRoot = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Overlay_Style")
+             action:nil
+      keyEquivalent:@""];
+  NSMenu *styleMenu = [[NSMenu alloc] initWithTitle:localize(@"Overlay_Style")];
+  for (int i = 0; i < 2; i++) {
+    NSMenuItem *it = [[NSMenuItem alloc]
+        initWithTitle:[NSString stringWithUTF8String:kStyleLabels[i]]
+               action:@selector(ctxSelectStyle:)
+        keyEquivalent:@""];
+    it.target = self;
+    it.tag = i;
+    BOOL active = (strcmp(g_overlay_config.style, kStyleIds[i]) == 0) ||
+                  (i == 0 && g_overlay_config.style[0] == '\0');
+    it.state = active ? NSControlStateValueOn : NSControlStateValueOff;
+    [styleMenu addItem:it];
+  }
+  styleRoot.submenu = styleMenu;
+  [menu addItem:styleRoot];
+
+  NSMenuItem *scaleRoot = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Overlay_Scale")
+             action:nil
+      keyEquivalent:@""];
+  NSMenu *scaleMenu = [[NSMenu alloc] initWithTitle:localize(@"Overlay_Scale")];
+  for (int i = 0; i < 3; i++) {
+    NSMenuItem *it = [[NSMenuItem alloc]
+        initWithTitle:[NSString stringWithUTF8String:kScaleLabels[i]]
+               action:@selector(ctxSelectScale:)
+        keyEquivalent:@""];
+    it.target = self;
+    it.tag = i;
+    BOOL active = (strcmp(g_overlay_config.scale, kScaleIds[i]) == 0) ||
+                  (i == 1 && g_overlay_config.scale[0] == '\0');
+    it.state = active ? NSControlStateValueOn : NSControlStateValueOff;
+    [scaleMenu addItem:it];
+  }
+  scaleRoot.submenu = scaleMenu;
+  [menu addItem:scaleRoot];
+
+  NSMenuItem *posRoot = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Overlay_Position")
+             action:nil
+      keyEquivalent:@""];
+  NSMenu *posMenu = [[NSMenu alloc] initWithTitle:localize(@"Overlay_Position")];
+  NSArray<NSString *> *posNames =
+      @[ @"Top Left", @"Top Right", @"Bottom Left", @"Bottom Right" ];
+  for (int i = 0; i < 4; i++) {
+    NSMenuItem *it = [[NSMenuItem alloc]
+        initWithTitle:posNames[i]
+               action:@selector(ctxSelectPosition:)
+        keyEquivalent:@""];
+    it.target = self;
+    it.tag = i;
+    BOOL active = (strcmp(g_overlay_config.position, kPosIds[i]) == 0) ||
+                  (i == 0 && g_overlay_config.position[0] == '\0');
+    it.state = active ? NSControlStateValueOn : NSControlStateValueOff;
+    [posMenu addItem:it];
+  }
+  posRoot.submenu = posMenu;
+  [menu addItem:posRoot];
+
+  [menu addItem:[NSMenuItem separatorItem]];
+
+  NSMenuItem *quitItem = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Menu_Quit")
+             action:@selector(ctxQuitOverlay:)
+      keyEquivalent:@""];
+  quitItem.target = self;
+  [menu addItem:quitItem];
+  return menu;
+}
+
+- (void)ctxToggleExpand:(id)sender {
+  g_overlay_expanded = !g_overlay_expanded;
+  updateOverlayMetrics(&g_overlay_metrics);
+}
+
+- (void)ctxToggleSettings:(id)sender {
+  if (!g_settingsInited)
+    initSettingsFromConfig();
+  g_showSettings = !g_showSettings;
+  updateOverlayMetrics(&g_overlay_metrics);
+}
+
+- (void)ctxToggleLock:(id)sender {
+  g_overlay_config.lock_position = !g_overlay_config.lock_position;
+  saveSettingsToConfig();
+  [self setNeedsDisplay:YES];
+}
+
+- (void)ctxSelectTheme:(NSMenuItem *)sender {
+  int i = (int)sender.tag;
+  if (i >= 0 && i < 6) {
+    strlcpy(g_overlay_config.theme, kThemeIds[i],
+            sizeof(g_overlay_config.theme));
+    applyOverlayAppearance();
+    saveSettingsToConfig();
+    [self setNeedsDisplay:YES];
+  }
+}
+
+- (void)ctxSelectStyle:(NSMenuItem *)sender {
+  int i = (int)sender.tag;
+  if (i >= 0 && i < 2) {
+    strlcpy(g_overlay_config.style, kStyleIds[i],
+            sizeof(g_overlay_config.style));
+    applyOverlayAppearance();
+    saveSettingsToConfig();
+    [self setNeedsDisplay:YES];
+  }
+}
+
+- (void)ctxSelectScale:(NSMenuItem *)sender {
+  int i = (int)sender.tag;
+  if (i >= 0 && i < 3) {
+    strlcpy(g_overlay_config.scale, kScaleIds[i],
+            sizeof(g_overlay_config.scale));
+    saveSettingsToConfig();
+    updateOverlayMetrics(&g_overlay_metrics);
+  }
+}
+
+- (void)ctxSelectPosition:(NSMenuItem *)sender {
+  int i = (int)sender.tag;
+  if (i >= 0 && i < 4) {
+    strlcpy(g_overlay_config.position, kPosIds[i],
+            sizeof(g_overlay_config.position));
+    snapOverlayToPosition();
+    saveSettingsToConfig();
+    [self setNeedsDisplay:YES];
+  }
+}
+
+- (void)ctxQuitOverlay:(id)sender {
+  [NSApp terminate:nil];
 }
 
 - (void)mouseDragged:(NSEvent *)event {
@@ -1477,7 +1676,9 @@ static void drawMiniBar(CGFloat x, CGFloat y, CGFloat w, CGFloat h,
       NSForegroundColorAttributeName : [NSColor colorWithWhite:0.65 alpha:1.0]
     };
 
-    [@"THEME" drawAtPoint:NSMakePoint(padX, y) withAttributes:secAttrs];
+    [localize(@"Overlay_Theme").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX, y)
+     withAttributes:secAttrs];
     y += 18;
     CGFloat themeGap = 6;
     CGFloat themeW = floor((contentW - themeGap * 5) / 6.0);
@@ -1517,9 +1718,12 @@ static void drawMiniBar(CGFloat x, CGFloat y, CGFloat w, CGFloat h,
     CGFloat halfGap = 10;
     CGFloat styleColW = floor(contentW * 0.40);
     CGFloat scaleColW = contentW - styleColW - halfGap;
-    [@"STYLE" drawAtPoint:NSMakePoint(padX, y) withAttributes:secAttrs];
-    [@"SCALE" drawAtPoint:NSMakePoint(padX + styleColW + halfGap, y)
-           withAttributes:secAttrs];
+    [localize(@"Overlay_Style").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX, y)
+     withAttributes:secAttrs];
+    [localize(@"Overlay_Scale").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX + styleColW + halfGap, y)
+     withAttributes:secAttrs];
     y += 18;
 
     CGFloat segGap = 5;
@@ -1545,9 +1749,12 @@ static void drawMiniBar(CGFloat x, CGFloat y, CGFloat w, CGFloat h,
 
     CGFloat posColW = floor(contentW * 0.46);
     CGFloat optColW = contentW - posColW - halfGap;
-    [@"POSITION" drawAtPoint:NSMakePoint(padX, y) withAttributes:secAttrs];
-    [@"OPTIONS" drawAtPoint:NSMakePoint(padX + posColW + halfGap, y)
-             withAttributes:secAttrs];
+    [localize(@"Overlay_Position").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX, y)
+     withAttributes:secAttrs];
+    [localize(@"Overlay_Options").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX + posColW + halfGap, y)
+     withAttributes:secAttrs];
     y += 18;
 
     CGFloat posW = floor((posColW - segGap * 3) / 4.0);
@@ -1563,11 +1770,15 @@ static void drawMiniBar(CGFloat x, CGFloat y, CGFloat w, CGFloat h,
     g_sparkToggleRect = NSMakeRect(padX + posColW + halfGap, y, optW, 24);
     g_headerToggleRect =
         NSMakeRect(padX + posColW + halfGap + optW + segGap, y, optW, 24);
-    drawSegPill(g_sparkToggleRect, @"Sparklines", cfg.show_sparklines != 0);
-    drawSegPill(g_headerToggleRect, @"Header", cfg.show_header != 0);
+    drawSegPill(g_sparkToggleRect, localize(@"Overlay_Sparklines"),
+                cfg.show_sparklines != 0);
+    drawSegPill(g_headerToggleRect, localize(@"Overlay_Header"),
+                cfg.show_header != 0);
     y += 32;
 
-    [@"OPACITY" drawAtPoint:NSMakePoint(padX, y) withAttributes:secAttrs];
+    [localize(@"Overlay_Opacity").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX, y)
+     withAttributes:secAttrs];
     NSString *opVal =
         [NSString stringWithFormat:@"%.0f%%", cfg.opacity * 100.0];
     NSDictionary *opAttrs = @{
@@ -1745,12 +1956,13 @@ static void drawMiniBar(CGFloat x, CGFloat y, CGFloat w, CGFloat h,
           [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium],
       NSForegroundColorAttributeName : [NSColor colorWithWhite:0.86 alpha:1.0]
     };
-    NSSize rSz = [@"Reset" sizeWithAttributes:resetAttrs];
-    [@"Reset" drawAtPoint:NSMakePoint(NSMidX(g_settingsResetRect) -
-                                          rSz.width / 2.0,
-                                      NSMidY(g_settingsResetRect) -
-                                          rSz.height / 2.0)
-           withAttributes:resetAttrs];
+    NSString *resetText = localize(@"Overlay_Reset");
+    NSSize rSz = [resetText sizeWithAttributes:resetAttrs];
+    [resetText drawAtPoint:NSMakePoint(NSMidX(g_settingsResetRect) -
+                                           rSz.width / 2.0,
+                                       NSMidY(g_settingsResetRect) -
+                                           rSz.height / 2.0)
+            withAttributes:resetAttrs];
 
     NSBezierPath *dPath =
         [NSBezierPath bezierPathWithRoundedRect:g_settingsDoneRect
