@@ -153,7 +153,7 @@ func renderDualANEClusterChart(cpuMetrics CPUMetrics, visibleWidth int, maxVal, 
 // Returns false when not a power-state tier, leaving the %-form path to the
 // caller. Assumes aneHistoryChart.Data is already set to the visible series.
 func renderPowerStateANEChart(cpuMetrics CPUMetrics, anePct, aneWatts, aneBW float64, bwMode bool, scaleMax float64) bool {
-	if !cpuMetrics.ANEExclave && !(cpuMetrics.ANEPowered && !bwMode) {
+	if aneUsesPowerTier(cpuMetrics) || (!cpuMetrics.ANEExclave && !(cpuMetrics.ANEPowered && !bwMode)) {
 		return false
 	}
 	state := anePoweredLabel(anePct)

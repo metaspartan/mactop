@@ -213,6 +213,10 @@ const aneBWRefFloorGBs = 4.0
 // is dead (macOS 27 beta zeroed all per-block energy counters) but the AMC
 // "ANE RD/WR" byte counters show traffic, it falls back to a bandwidth-based
 // activity estimate so ANE usage doesn't silently read 0 on newer OSes.
+func aneUsesPowerTier(m CPUMetrics) bool {
+	return m.ANEW > 0 || aneWattsSeen.Load()
+}
+
 func aneUtilizationPercent(m CPUMetrics) float64 {
 	// 0. Power, once this session has seen the engine draw any, which is
 	// when it is known that its power is reported here. Every other signal

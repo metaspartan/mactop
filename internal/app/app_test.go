@@ -242,11 +242,12 @@ func TestSafeFloat64At(t *testing.T) {
 
 func resetANETestState(t *testing.T) {
 	t.Helper()
-	origMax, origLatch, origResidency := maxANEBWSeenBits.Load(), aneBWModeLatched.Load(), aneResidencyLatched.Load()
+	origMax, origLatch, origResidency, origWatts := maxANEBWSeenBits.Load(), aneBWModeLatched.Load(), aneResidencyLatched.Load(), aneWattsSeen.Load()
 	t.Cleanup(func() {
 		maxANEBWSeenBits.Store(origMax)
 		aneBWModeLatched.Store(origLatch)
 		aneResidencyLatched.Store(origResidency)
+		aneWattsSeen.Store(origWatts)
 	})
 	maxANEBWSeenBits.Store(0)
 	aneBWModeLatched.Store(false)
@@ -616,6 +617,7 @@ func TestANEGaugeInnerLabel(t *testing.T) {
 // because ANEW is provably 0 on this fallback path. Both layouts must surface
 // the powered/idle word with no wattage or percentage.
 func TestANEPowerStateChartTitle(t *testing.T) {
+	resetANETestState(t)
 	powered := CPUMetrics{ANEPowered: true, ANEActive: 100, ANEW: 0}
 	util := aneUtilizationPercent(powered)
 
@@ -660,6 +662,7 @@ func TestANEPowerStateChartTitle(t *testing.T) {
 // residency channel the dual path must NOT be taken — otherwise the chart
 // plots power-state duty while the gauge shows residency %.
 func TestANEDualClusterChartGatesOnPowerStateTier(t *testing.T) {
+	resetANETestState(t)
 	// Multi-die metrics with a working PMP residency channel: ANEPowered is
 	// false, so the dual-cluster power-state path must be skipped.
 	twoClustersPMP := CPUMetrics{
@@ -721,6 +724,7 @@ func TestANECompactGaugePowerStateTitle(t *testing.T) {
 // ON/idle wording (aneOnOffLabel), matching the main gauge and single-series
 // chart — not the powered/idle or percentage wording.
 func TestANEExclaveDualClusterLabels(t *testing.T) {
+	resetANETestState(t)
 	m := CPUMetrics{ANEExclave: true, ANEClusterActive: []float64{100, 0}, ANEClusterCount: 2}
 	mode := aneClusterLabelModeFor(m)
 	if mode != aneClusterLabelExclave {
@@ -754,5 +758,61 @@ func TestANEExclaveDualClusterLabels(t *testing.T) {
 	}
 	if got := formatDualANEClusterStatus(100, 0, pmode); got != "ANE0 powered, ANE1 idle" {
 		t.Fatalf("powered status: got %q, want %q", got, "ANE0 powered, ANE1 idle")
+	}
+}
+
+func TestANEWattsOverrideExclavePowerState(t *testing.T) {
+	resetANETestState(t)
+
+	active := CPUMetrics{
+		ANEExclave:       true,
+		ANEPowered:       true,
+		ANEActive:        100,
+		ANEW:             2.0,
+		ANEClusterCount:  2,
+		ANEClusterActive: []float64{100, 0},
+	}
+	util := aneUtilizationPercent(active)
+	if util != 25.0 {
+		t.Fatalf("exclave with watts util: got %v, want 25", util)
+	}
+	if !aneWattsSeen.Load() {
+		t.Fatal("expected aneWattsSeen to latch when ANEW > 0")
+	}
+	bwMode := aneBWLabelMode(active)
+	if bwMode {
+		t.Fatal("power-reporting exclave must not enter bwMode")
+	}
+	if got := aneGaugeInnerLabel(active, util, bwMode); got != "" {
+		t.Fatalf("exclave with watts inner label: got %q, want empty", got)
+	}
+	if got := aneGaugeTitle(active, util, 0, bwMode); strings.Contains(got, "ON") || !strings.Contains(got, "2.00") {
+		t.Fatalf("exclave with watts gauge title: got %q", got)
+	}
+	if got := aneChartTitle(active, util, util, active.ANEW, 0, bwMode, true); strings.Contains(got, "ON") || !strings.Contains(got, "2.00") {
+		t.Fatalf("exclave with watts chart title: got %q", got)
+	}
+	if shouldRenderDualANEClusters(active) {
+		t.Fatal("exclave with watts must not render power-state dual clusters")
+	}
+	if renderPowerStateANEChart(active, util, active.ANEW, 0, bwMode, 100) {
+		t.Fatal("renderPowerStateANEChart must return false when ANE power tier is active")
+	}
+
+	idle := CPUMetrics{
+		ANEExclave: true,
+		ANEPowered: true,
+		ANEActive:  100,
+		ANEW:       0,
+	}
+	idleUtil := aneUtilizationPercent(idle)
+	if idleUtil != 0 {
+		t.Fatalf("exclave idle after watts latch: got %v, want 0", idleUtil)
+	}
+	if renderPowerStateANEChart(idle, idleUtil, 0, 0, false, 100) {
+		t.Fatal("renderPowerStateANEChart must remain false after aneWattsSeen is latched")
+	}
+	if got := aneChartTitle(idle, idleUtil, 0, 0, 0, false, true); strings.Contains(got, "idle") || strings.Contains(got, "ON") {
+		t.Fatalf("exclave idle after watts latch must keep percentage/watts title: got %q", got)
 	}
 }

@@ -1158,17 +1158,13 @@ func aneOnOffLabel(dutyPct float64) string {
 // particular the power-state fallback never showing a wattage, since the C side
 // leaves ANEW at 0 there) is unit-testable without a live UI widget.
 func aneGaugeTitle(m CPUMetrics, aneUtil, bw float64, bwMode bool) string {
-	if m.ANEExclave {
-		return fmt.Sprintf("ANE: %s", aneOnOffLabel(aneUtil))
-	}
-	if m.ANEPowered && !bwMode {
-		// IORegistry power-state fallback (non-exclave Ultra dies on macOS 27):
-		// the C side populates aneActive (the duty cycle) but never anePower, so
-		// ANEW is provably 0 here — a wattage template (compact or not) would
-		// render "0.0W" and contradict the powered/idle label. This must run
-		// before the compact branch, since compact layouts would otherwise embed
-		// the dead watts via Metrics_ANEGaugeCompact.
-		return fmt.Sprintf("ANE %s", anePoweredLabel(aneUtil))
+	if !aneUsesPowerTier(m) {
+		if m.ANEExclave {
+			return fmt.Sprintf("ANE: %s", aneOnOffLabel(aneUtil))
+		}
+		if m.ANEPowered && !bwMode {
+			return fmt.Sprintf("ANE %s", anePoweredLabel(aneUtil))
+		}
 	}
 	if isCompactLayout() {
 		if bwMode {
@@ -1188,6 +1184,9 @@ func aneGaugeTitle(m CPUMetrics, aneUtil, bw float64, bwMode bool) string {
 // return "" so the Gauge falls back to its default percent label. Mirrors the
 // power-state branches of aneGaugeTitle so the bar label and title agree.
 func aneGaugeInnerLabel(m CPUMetrics, aneUtil float64, bwMode bool) string {
+	if aneUsesPowerTier(m) {
+		return ""
+	}
 	switch {
 	case m.ANEExclave:
 		return aneOnOffLabel(aneUtil)
@@ -1204,14 +1203,13 @@ func aneGaugeInnerLabel(m CPUMetrics, aneUtil float64, bwMode bool) string {
 // ANEW is provably 0 on that fallback path) is unit-testable without a live UI
 // widget.
 func aneChartTitle(m CPUMetrics, anePct, peak, aneWatts, aneBW float64, bwMode bool, isPeakLayout bool) string {
-	if m.ANEExclave {
-		return fmt.Sprintf("ANE: %s", aneOnOffLabel(anePct))
-	}
-	if m.ANEPowered && !bwMode {
-		// Power-state fallback: anePower is never set, so ANEW is 0 and any
-		// wattage-bearing template would render "... 0.00W". Use the
-		// powered/idle word, matching aneGaugeTitle.
-		return fmt.Sprintf("ANE: %s", anePoweredLabel(anePct))
+	if !aneUsesPowerTier(m) {
+		if m.ANEExclave {
+			return fmt.Sprintf("ANE: %s", aneOnOffLabel(anePct))
+		}
+		if m.ANEPowered && !bwMode {
+			return fmt.Sprintf("ANE: %s", anePoweredLabel(anePct))
+		}
 	}
 	if isPeakLayout {
 		if bwMode {
@@ -1246,6 +1244,9 @@ const (
 // priority (binary ON/idle), then the ANEPowered fallback (powered/idle),
 // otherwise percentages.
 func aneClusterLabelModeFor(m CPUMetrics) aneClusterLabelMode {
+	if aneUsesPowerTier(m) {
+		return aneClusterLabelPercent
+	}
 	if m.ANEExclave {
 		return aneClusterLabelExclave
 	}
@@ -1308,7 +1309,7 @@ func formatDualANEClusterChartText(c0, c1 float64, mode aneClusterLabelMode, nCl
 // diverging — so it returns false and the caller falls back to the
 // gauge-consistent single-series path.
 func shouldRenderDualANEClusters(m CPUMetrics) bool {
-	if len(m.ANEClusterActive) <= 1 {
+	if len(m.ANEClusterActive) <= 1 || aneUsesPowerTier(m) {
 		return false
 	}
 	return m.ANEPowered || m.ANEExclave

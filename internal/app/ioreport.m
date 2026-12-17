@@ -4588,7 +4588,8 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   // real %/GB-s display is kept (maintainer preference for layout 19), and the
   // exclave binary ON/idle treatment only applies in this last-resort case.
   bool haveAneBandwidth = (metrics.aneReadBytes + metrics.aneWriteBytes) > 0;
-  if (!sawAneUtilChannel && !haveAneBandwidth && anePowerStatePct >= 0.0) {
+  if (!sawAneUtilChannel && !haveAneBandwidth && metrics.anePower <= 0 &&
+      anePowerStatePct >= 0.0) {
     metrics.aneActive = anePowerStatePct;
     metrics.aneIsPowerState = 1; // signal the UI to label this "powered", not a %
     metrics.aneIsExclave = aneExclaveDetected; // binary ON/idle only here

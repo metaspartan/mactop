@@ -126,11 +126,13 @@ func buildInfoLines(themeColor string) []string {
 		formatLine(i18n.T("Info_GPUUsage"), fmt.Sprintf("%d%%", int(lastGPUMetrics.ActivePercent))),
 		formatLine(i18n.T("Info_ANEUsage"), func() string {
 			anePct := aneUtilizationPercent(lastCPUMetrics)
-			if lastCPUMetrics.ANEExclave {
-				return aneOnOffLabel(anePct)
-			}
-			if lastCPUMetrics.ANEPowered {
-				return anePoweredLabel(anePct)
+			if !aneUsesPowerTier(lastCPUMetrics) {
+				if lastCPUMetrics.ANEExclave {
+					return aneOnOffLabel(anePct)
+				}
+				if lastCPUMetrics.ANEPowered {
+					return anePoweredLabel(anePct)
+				}
 			}
 			return fmt.Sprintf("%d%%", int(anePct))
 		}()),
