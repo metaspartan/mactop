@@ -129,19 +129,32 @@ func parseOSC11Response(resp string) (bool, error) {
 		return false, fmt.Errorf("invalid color format")
 	}
 
-	r, err1 := strconv.ParseUint(cleanHex(parts[0]), 16, 16)
-	g, err2 := strconv.ParseUint(cleanHex(parts[1]), 16, 16)
-	b, err3 := strconv.ParseUint(cleanHex(parts[2]), 16, 16)
+	r, err1 := parseOSC11Channel(parts[0])
+	g, err2 := parseOSC11Channel(parts[1])
+	b, err3 := parseOSC11Channel(parts[2])
 
 	if err1 != nil || err2 != nil || err3 != nil {
 		return false, fmt.Errorf("error parsing hex")
 	}
 
-	luminance := 0.299*float64(r) + 0.587*float64(g) + 0.114*float64(b)
-	if luminance > 65535.0*0.5 {
+	luminance := 0.299*r + 0.587*g + 0.114*b
+	if luminance > 0.5 {
 		return true, nil
 	}
 	return false, nil
+}
+
+func parseOSC11Channel(raw string) (float64, error) {
+	h := cleanHex(raw)
+	if len(h) == 0 || len(h) > 4 {
+		return 0, fmt.Errorf("error parsing hex")
+	}
+	v, err := strconv.ParseUint(h, 16, 16)
+	if err != nil {
+		return 0, err
+	}
+	maxVal := float64((uint64(1) << (4 * len(h))) - 1)
+	return float64(v) / maxVal, nil
 }
 
 func cleanHex(s string) string {
