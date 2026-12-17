@@ -129,15 +129,21 @@ type establishedKey struct {
 }
 
 var (
-	lastPorts             []PortMetrics
-	filteredPorts         []PortMetrics
-	portsExternalOnly     bool
-	portColumns           = []string{"PORT", "PROTO", "BIND", "PID", "USER", "ESTAB", "CMD"}
-	portSelectedColumn    = 0
-	portSortReverse       = false
-	portsCacheMutex       sync.Mutex
-	portsProcessNameCache = make(map[int]string)
-	portsUserCache        = make(map[int]string)
+	lastPorts               []PortMetrics
+	filteredPorts           []PortMetrics
+	portsExternalOnly       bool
+	portColumns             = []string{"PORT", "PROTO", "BIND", "PID", "USER", "ESTAB", "CMD"}
+	portSelectedColumn      = 0
+	portSortReverse         = false
+	portsCacheMutex         sync.Mutex
+	portsProcessNameCache   = make(map[int]string)
+	portsUserCache          = make(map[int]string)
+	portsPIDBuf             []C.int
+	portsFDScratch          []C.struct_proc_fdinfo
+	portsPathBufScratch     [C.PROC_PIDPATHINFO_MAXSIZE]C.char
+	portsSockScratch        C.struct_socket_fdinfo
+	portsListenersScratch   = make(map[portIdentity]portListener)
+	portsEstablishedScratch = make(map[establishedKey]int)
 )
 
 func isPortsLayoutActive() bool {
@@ -150,22 +156,27 @@ type portListener struct {
 	cmd  string
 }
 
-func listAllPIDs() ([]C.int, error) {
+func listAllPIDs(buf []C.int) ([]C.int, []C.int, error) {
 	intSize := int(unsafe.Sizeof(C.int(0)))
 	needed := C.ports_list_pids(nil, 0)
 	if needed <= 0 {
-		return nil, fmt.Errorf("proc_listpids size failed")
+		return nil, buf, fmt.Errorf("proc_listpids size failed")
 	}
-	pidBuf := make([]C.int, int(needed)/intSize+32)
-	n := C.ports_list_pids((*C.int)(unsafe.Pointer(&pidBuf[0])), C.int(len(pidBuf)*intSize))
+	want := int(needed)/intSize + 32
+	if cap(buf) < want {
+		buf = make([]C.int, want)
+	} else {
+		buf = buf[:cap(buf)]
+	}
+	n := C.ports_list_pids((*C.int)(unsafe.Pointer(&buf[0])), C.int(len(buf)*intSize))
 	if n <= 0 {
-		return nil, fmt.Errorf("proc_listpids failed")
+		return nil, buf, fmt.Errorf("proc_listpids failed")
 	}
 	pidCount := int(n) / intSize
-	if pidCount > len(pidBuf) {
-		pidCount = len(pidBuf)
+	if pidCount > len(buf) {
+		pidCount = len(buf)
 	}
-	return pidBuf[:pidCount], nil
+	return buf[:pidCount], buf, nil
 }
 
 func listProcessFDs(pid int, fdScratch []C.struct_proc_fdinfo) ([]C.struct_proc_fdinfo, []C.struct_proc_fdinfo) {
@@ -259,30 +270,31 @@ func collectPortsForPID(pid int, fdScratch []C.struct_proc_fdinfo, pathBuf *[C.P
 }
 
 func collectListeningPorts() ([]PortMetrics, error) {
-	pids, err := listAllPIDs()
+	portsCacheMutex.Lock()
+	defer portsCacheMutex.Unlock()
+
+	pids, pidBuf, err := listAllPIDs(portsPIDBuf)
+	portsPIDBuf = pidBuf
 	if err != nil {
 		return nil, err
 	}
 
-	listeners := make(map[portIdentity]portListener)
-	established := make(map[establishedKey]int)
-	fdScratch := make([]C.struct_proc_fdinfo, 256)
-	var sock C.struct_socket_fdinfo
-	var pathBuf [C.PROC_PIDPATHINFO_MAXSIZE]C.char
-
-	portsCacheMutex.Lock()
-	defer portsCacheMutex.Unlock()
+	clear(portsListenersScratch)
+	clear(portsEstablishedScratch)
+	if cap(portsFDScratch) < 256 {
+		portsFDScratch = make([]C.struct_proc_fdinfo, 256)
+	}
 
 	for _, rawPID := range pids {
 		pid := int(rawPID)
 		if pid <= 0 {
 			continue
 		}
-		fdScratch = collectPortsForPID(pid, fdScratch, &pathBuf, &sock, listeners, established)
+		portsFDScratch = collectPortsForPID(pid, portsFDScratch, &portsPathBufScratch, &portsSockScratch, portsListenersScratch, portsEstablishedScratch)
 	}
 
-	ports := make([]PortMetrics, 0, len(listeners))
-	for id, l := range listeners {
+	ports := make([]PortMetrics, 0, len(portsListenersScratch))
+	for id, l := range portsListenersScratch {
 		ports = append(ports, PortMetrics{
 			Port:        id.Port,
 			Protocol:    id.Protocol,
@@ -290,7 +302,7 @@ func collectListeningPorts() ([]PortMetrics, error) {
 			PID:         id.PID,
 			User:        l.user,
 			Command:     l.cmd,
-			Established: established[establishedKey{PID: id.PID, Protocol: id.Protocol, Port: id.Port}],
+			Established: portsEstablishedScratch[establishedKey{PID: id.PID, Protocol: id.Protocol, Port: id.Port}],
 			External:    isExternalBind(id.Bind),
 		})
 	}
