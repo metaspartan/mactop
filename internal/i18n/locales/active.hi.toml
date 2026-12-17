@@ -214,6 +214,7 @@ Prometheus मेट्रिक्स: %s
 --pid: विशिष्ट PID मॉनिटर करें (--pid 1234)
 --fan-control: इंटरैक्टिव पंखा नियंत्रण (SMC)*
 --menubar: macOS मेनू बार मोड
+--no-tui: --menubar या --overlay के साथ: टर्मिनल UI के बिना चलाएँ (टर्मिनल की आवश्यकता नहीं)
 
 थीम फ़ाइल: कस्टम रंगों के लिए $XDG_CONFIG_HOME/mactop या ~/.mactop में theme.json बनाएँ।
 """
@@ -276,7 +277,8 @@ CLI_HelpText = """
       --unit-disk <इकाई>    डिस्क इकाई: auto, byte, kb, mb, gb (डिफ़ॉल्ट: auto)
       --unit-temp <इकाई>    तापमान इकाई: celsius, fahrenheit (डिफ़ॉल्ट: celsius)
       --pid <pid>         PID द्वारा विशिष्ट प्रोसेस मॉनिटर करें
-      --menubar           macOS मेनू बार आइटम के रूप में चलाएँ (TUI नहीं)
+      --menubar           macOS मेनू बार आइटम के रूप में चलाएँ
+      --no-tui            --menubar या --overlay के साथ: टर्मिनल UI के बिना चलाएँ (टर्मिनल की आवश्यकता नहीं)
       --overlay           सभी ऐप्स के ऊपर फ़्लोटिंग HUD विंडो दिखाएँ
       --overlay-sections  अल्पविराम से अलग दिखाई देने वाले अनुभाग (जैसे cpu,gpu,memory,power)
       --overlay-opacity   Overlay विंडो अपारदर्शिता, 0.15-1.0 (डिफ़ॉल्ट: 0.88)

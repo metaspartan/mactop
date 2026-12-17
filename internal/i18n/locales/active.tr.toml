@@ -214,6 +214,7 @@ Güncelleme Aralığı: %dms
 --pid: Belirli bir PID'yi izle (--pid 1234)
 --fan-control: Etkileşimli fan kontrolü (SMC)*
 --menubar: macOS menü çubuğu modu
+--no-tui: --menubar veya --overlay ile: terminal arayüzü olmadan çalıştır (terminal gerekmez)
 
 Tema dosyası: özel renkler için $XDG_CONFIG_HOME/mactop veya ~/.mactop içinde theme.json oluşturun.
 """
@@ -276,7 +277,8 @@ Seçenekler:
       --unit-disk <birim>    Disk birimi: auto, byte, kb, mb, gb (varsayılan: auto)
       --unit-temp <birim>    Sıcaklık birimi: celsius, fahrenheit (varsayılan: celsius)
       --pid <pid>         Belirli bir işlemi PID ile izle
-      --menubar           macOS menü çubuğu öğesi olarak çalıştır (TUI yok)
+      --menubar           macOS menü çubuğu öğesi olarak çalıştır
+      --no-tui            --menubar veya --overlay ile: terminal arayüzü olmadan çalıştır (terminal gerekmez)
       --overlay           Tüm uygulamaların üstünde kayan HUD penceresi göster
       --overlay-sections  Virgülle ayrılmış görünür bölümler (ör. cpu,gpu,memory,power)
       --overlay-opacity   Overlay pencere opaklığı, 0.15-1.0 (varsayılan: 0.88)

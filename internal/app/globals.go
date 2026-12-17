@@ -122,6 +122,7 @@ var (
 	headlessCount    int
 	headlessFormat   string
 	menubar          bool    // Run as menu bar status item
+	noTUI            bool    // With menubar/overlay: run them without the terminal UI
 	filterPID        int     // Monitor a specific process by PID (0 = all)
 	cliFgColor       string  // Foreground color from --foreground flag (used for = assignments)
 	cliBgColor       string  // Background color from --bg flag

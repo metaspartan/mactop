@@ -214,6 +214,7 @@ Fréquence MAJ: %dms
 --pid: PID
 --fan-control: Mode Contrôle
 --menubar: Mode barre des menus macOS
+--no-tui: Avec --menubar ou --overlay : exécuter sans l’interface terminal (aucun terminal requis)
 
 Fichier de thème : créez theme.json dans $XDG_CONFIG_HOME/mactop ou ~/.mactop
 """
@@ -276,7 +277,8 @@ Options :
       --unit-disk <unit>    Unité disque : auto, byte, kb, mb, gb (défaut : auto)
       --unit-temp <unit>    Unité de température : celsius, fahrenheit (défaut : celsius)
       --pid <pid>         Surveiller un processus précis par PID
-      --menubar           Exécuter en tant qu’élément de barre des menus macOS (sans TUI)
+      --menubar           Exécuter en tant qu’élément de barre des menus macOS
+      --no-tui            Avec --menubar ou --overlay : exécuter sans l’interface terminal (aucun terminal requis)
       --overlay           Afficher une fenêtre HUD flottante au-dessus des applications
       --overlay-sections  Sections visibles séparées par des virgules (ex. cpu,gpu,memory,power)
       --overlay-opacity   Opacité de la fenêtre overlay, 0.15-1.0 (défaut : 0.88)

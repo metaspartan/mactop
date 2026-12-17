@@ -214,6 +214,7 @@ Interval Pembaruan: %dms
 --pid: Pantau PID tertentu (--pid 1234)
 --fan-control: Kontrol kipas interaktif (SMC)*
 --menubar: Mode bilah menu macOS
+--no-tui: Dengan --menubar atau --overlay: jalankan tanpa UI terminal (tidak perlu terminal)
 
 Berkas tema: buat theme.json di $XDG_CONFIG_HOME/mactop atau ~/.mactop untuk warna kustom.
 """
@@ -276,7 +277,8 @@ Opsi:
       --unit-disk <unit>    Unit disk: auto, byte, kb, mb, gb (default: auto)
       --unit-temp <unit>    Unit suhu: celsius, fahrenheit (default: celsius)
       --pid <pid>         Pantau proses tertentu berdasarkan PID
-      --menubar           Jalankan sebagai item bilah menu macOS (tanpa TUI)
+      --menubar           Jalankan sebagai item bilah menu macOS
+      --no-tui            Dengan --menubar atau --overlay: jalankan tanpa UI terminal (tidak perlu terminal)
       --overlay           Tampilkan jendela HUD mengambang di atas semua aplikasi
       --overlay-sections  Bagian terlihat dipisahkan koma (cth. cpu,gpu,memory,power)
       --overlay-opacity   Opasitas jendela overlay, 0.15-1.0 (default: 0.88)

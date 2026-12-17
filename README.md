@@ -176,12 +176,53 @@ mactop --headless --format toon
 - `--fan-auto`: Restore all fans to automatic control and exit (requires `sudo`).
 - `--fan-status`: Print current fan state as JSON to stdout and exit (no root required).
 - `--menubar`: Run as a macOS menu bar status item alongside the TUI.
+- `--no-tui`: With `--menubar` or `--overlay`, run only the menu bar item / overlay, without the terminal UI. No terminal is needed, so it can be started at login. See [Menu Bar Only](#menu-bar-only).
 - `--overlay`: Run as a floating overlay HUD window with FPS metrics. (**Requires Screen Recording permission** — see [Permissions](#permissions) below)
 - `--dump-fps`: Diagnostic tool that dumps display info, screen recording permission status, and tests CGDisplayStream at multiple output sizes. Useful for troubleshooting FPS display issues.
 - `--dump-temps`: Diagnostic: dump all raw SMC temperature keys and exit.
 - `--dump-debug`: Diagnostic: dump IOReport/HID/SMC/NVMe debug info and exit.
 - `--version` or `-v`: Print the version of mactop.
 - `--help` or `-h`: Show a help message about these flags and how to run mactop.
+
+## Menu Bar Only
+
+`--menubar` on its own starts the terminal UI as well, so it needs a terminal. Add `--no-tui` to run just the menu bar item (the same works for `--overlay`):
+
+```bash
+mactop --menubar --no-tui
+```
+
+No terminal is required in this mode, so it can be started at login by a LaunchAgent. Save this as `~/Library/LaunchAgents/mactop.menubar.plist` (adjust the path if `which mactop` says otherwise):
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>mactop.menubar</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/opt/homebrew/bin/mactop</string>
+		<string>--menubar</string>
+		<string>--no-tui</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>
+```
+
+| Action | Command |
+|---|---|
+| Load and start | `launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/mactop.menubar.plist` |
+| Restart (e.g. after an upgrade) | `launchctl kickstart -k gui/$(id -u)/mactop.menubar` |
+| Start again after **Quit mactop** | `launchctl kickstart gui/$(id -u)/mactop.menubar` |
+| Stop and unload | `launchctl bootout gui/$(id -u)/mactop.menubar` |
+
+**Quit mactop** in the menu ends the whole process. If the menu bar item crashes it is restarted automatically. The terminal UI is still one click away through **Open mactop TUI...** in the menu, and `-p <port>` can be combined with this mode to serve Prometheus metrics.
+
+This is separate from `brew services start mactop`, which runs the headless Prometheus exporter and shows nothing in the menu bar.
 
 ## Permissions
 

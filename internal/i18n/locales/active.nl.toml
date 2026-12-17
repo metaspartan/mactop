@@ -214,6 +214,7 @@ Verversingsinterval: %dms
 --pid: Specifiek PID monitoren (--pid 1234)
 --fan-control: Interactieve ventilatorregeling (SMC)*
 --menubar: macOS-menubalk modus
+--no-tui: Met --menubar of --overlay: uitvoeren zonder terminal-UI (geen terminal nodig)
 
 Themabestand: maak theme.json in $XDG_CONFIG_HOME/mactop of ~/.mactop voor aangepaste kleuren.
 """
@@ -276,7 +277,8 @@ Opties:
       --unit-disk <eenheid>    Schijfeenheid: auto, byte, kb, mb, gb (standaard: auto)
       --unit-temp <eenheid>    Temperatuureenheid: celsius, fahrenheit (standaard: celsius)
       --pid <pid>         Specifiek proces monitoren via PID
-      --menubar           Uitvoeren als macOS-menubalk-item (geen TUI)
+      --menubar           Uitvoeren als macOS-menubalk-item
+      --no-tui            Met --menubar of --overlay: uitvoeren zonder terminal-UI (geen terminal nodig)
       --overlay           Zwevend HUD-venster boven alle apps tonen
       --overlay-sections  Zichtbare secties gescheiden door komma's (bijv. cpu,gpu,memory,power)
       --overlay-opacity   Overlay-venster dekking, 0.15-1.0 (standaard: 0.88)

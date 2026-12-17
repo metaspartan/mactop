@@ -218,7 +218,8 @@ Update Interval: %dms
 --bg: Set the UI background color (named or hex, e.g., mocha-base, #22212C)
 --pid: Monitor a specific process by PID (e.g., --pid 1234)
 --fan-control: Enable interactive fan speed control (Writes to SMC, use with caution*)
---menubar: Run as a macOS menu bar status item (no TUI)
+--menubar: Run as a macOS menu bar status item
+--no-tui: With --menubar or --overlay: run without the terminal UI (no terminal needed)
 
 Theme File: Create theme.json in $XDG_CONFIG_HOME/mactop or ~/.mactop:
 {"foreground": "#9580FF", "background": "#22212C"}
@@ -282,7 +283,8 @@ Options:
       --unit-disk <unit>    Disk unit: auto, byte, kb, mb, gb (default: auto)
       --unit-temp <unit>    Temperature unit: celsius, fahrenheit (default: celsius)
       --pid <pid>         Monitor a specific process by PID
-      --menubar           Run as a macOS menu bar status item (no TUI)
+      --menubar           Run as a macOS menu bar status item
+      --no-tui            With --menubar or --overlay: run without the terminal UI (no terminal needed)
       --overlay           Show a floating overlay HUD window on top of all apps
       --overlay-sections  Comma-separated visible sections (e.g. cpu,gpu,memory,power)
       --overlay-opacity   Overlay window opacity, 0.15-1.0 (default: 0.88)

@@ -213,7 +213,8 @@ Prometheus 指標: %s
 --bg: 設定 UI 背景色
 --pid: 監控指定的 PID (--pid 1234)
 --fan-control: 啟用互動式風扇控制 (會寫入 SMC 狀態)*
---menubar: 以 macOS 選單列項目執行 (無 TUI 終端介面)
+--menubar: 以 macOS 選單列項目執行
+--no-tui: 搭配 --menubar 或 --overlay：不啟動終端介面執行（不需要終端機）
 
 自訂主題: 建立 $XDG_CONFIG_HOME/mactop 或 ~/.mactop 中的 theme.json 設定檔以自訂顏色
 """
@@ -276,7 +277,8 @@ CLI_HelpText = """
       --unit-disk <unit>    磁碟單位：auto, byte, kb, mb, gb（預設：auto）
       --unit-temp <unit>    溫度單位：celsius, fahrenheit（預設：celsius）
       --pid <pid>         監控指定 PID 的行程
-      --menubar           以 macOS 選單列項目執行（無 TUI）
+      --menubar           以 macOS 選單列項目執行
+      --no-tui            搭配 --menubar 或 --overlay：不啟動終端介面執行（不需要終端機）
       --overlay           於所有應用程式上方顯示浮動 HUD 視窗
       --overlay-sections  以逗號分隔的可見區塊（例如 cpu,gpu,memory,power）
       --overlay-opacity   overlay 視窗透明度，0.15-1.0（預設：0.88）

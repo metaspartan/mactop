@@ -416,7 +416,9 @@ func startMenuBarProcess() error {
 
 	// Wait for worker in background
 	go func() {
-		cmd.Wait()
+		if workerQuitEndsProcess(true, cmd.Wait()) {
+			exitWithoutTUI()
+		}
 	}()
 
 	return nil

@@ -214,6 +214,7 @@ Intervalo de actualización: %dms
 --pid: Seguir un PID específico (e.g., --pid 1234)
 --fan-control: Control interactivo del ventilador (SMC)*
 --menubar: Correr estado en Barra de Menú macOS
+--no-tui: Con --menubar o --overlay: ejecutar sin la interfaz de terminal (no requiere terminal)
 
 Archivo de tema: crea theme.json en $XDG_CONFIG_HOME/mactop o ~/.mactop para colores personalizados.
 """
@@ -276,7 +277,8 @@ Opciones:
       --unit-disk <unit>    Unidad de disco: auto, byte, kb, mb, gb (por defecto: auto)
       --unit-temp <unit>    Unidad de temperatura: celsius, fahrenheit (por defecto: celsius)
       --pid <pid>         Supervisar un proceso concreto por PID
-      --menubar           Ejecutar como elemento de la barra de menús de macOS (sin TUI)
+      --menubar           Ejecutar como elemento de la barra de menús de macOS
+      --no-tui            Con --menubar o --overlay: ejecutar sin la interfaz de terminal (no requiere terminal)
       --overlay           Mostrar una ventana HUD flotante sobre todas las apps
       --overlay-sections  Secciones visibles separadas por comas (p. ej. cpu,gpu,memory,power)
       --overlay-opacity   Opacidad de la ventana overlay, 0.15-1.0 (por defecto: 0.88)

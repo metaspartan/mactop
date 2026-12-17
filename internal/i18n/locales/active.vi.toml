@@ -214,6 +214,7 @@ Tần suất cập nhật: %dms
 --pid: Giám sát PID cụ thể (--pid 1234)
 --fan-control: Điều khiển quạt tương tác (SMC)*
 --menubar: Chế độ thanh menu macOS
+--no-tui: Dùng với --menubar hoặc --overlay: chạy không cần giao diện terminal (không cần terminal)
 
 Tệp chủ đề: tạo theme.json trong $XDG_CONFIG_HOME/mactop hoặc ~/.mactop cho màu tùy chỉnh.
 """
@@ -276,7 +277,8 @@ Tùy chọn:
       --unit-disk <đv>    Đơn vị đĩa: auto, byte, kb, mb, gb (mặc định: auto)
       --unit-temp <đv>    Đơn vị nhiệt: celsius, fahrenheit (mặc định: celsius)
       --pid <pid>         Giám sát tiến trình cụ thể theo PID
-      --menubar           Chạy như mục thanh menu macOS (không TUI)
+      --menubar           Chạy như mục thanh menu macOS
+      --no-tui            Dùng với --menubar hoặc --overlay: chạy không cần giao diện terminal (không cần terminal)
       --overlay           Hiển thị cửa sổ HUD nổi trên tất cả ứng dụng
       --overlay-sections  Phần hiển thị phân tách bằng dấu phẩy (vd. cpu,gpu,memory,power)
       --overlay-opacity   Độ mờ cửa sổ overlay, 0.15-1.0 (mặc định: 0.88)

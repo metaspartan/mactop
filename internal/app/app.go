@@ -656,6 +656,10 @@ func runAlternateMode() bool {
 		runHeadless(headlessCount)
 		return true
 	}
+	if noTUIRequested() {
+		runWithoutTUI()
+		return true
+	}
 	return false
 }
 
@@ -1852,7 +1856,8 @@ func parseCommandLineFlags() {
 	flag.StringVar(&networkUnit, "unit-network", "auto", "Network unit: auto, byte, kb, mb, gb")
 	flag.StringVar(&diskUnit, "unit-disk", "auto", "Disk unit: auto, byte, kb, mb, gb")
 	flag.StringVar(&tempUnit, "unit-temp", "celsius", "Temperature unit: celsius, fahrenheit")
-	flag.BoolVar(&menubar, "menubar", false, "Run as macOS menu bar status item (no TUI)")
+	flag.BoolVar(&menubar, "menubar", false, "Run as macOS menu bar status item alongside the TUI (add --no-tui to run it alone)")
+	flag.BoolVar(&noTUI, "no-tui", false, "With --menubar or --overlay: run without the terminal UI, no terminal needed")
 	flag.BoolVar(&menubarWorker, "menubar-worker", false, "Internal: Run as menu bar worker process")
 	flag.BoolVar(&overlay, "overlay", false, "Show floating overlay HUD window on top of all apps (requires Screen Recording permission for FPS)")
 	flag.BoolVar(&overlayWorker, "overlay-worker", false, "Internal: Run as overlay worker process")

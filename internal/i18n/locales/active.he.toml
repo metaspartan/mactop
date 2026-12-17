@@ -214,6 +214,7 @@ mactop הוא כלי ניטור קוד פתוח עבור Apple Silicon שנכת�
 --pid: ניטור PID ספציפי (--pid 1234)
 --fan-control: בקרת מאווררים אינטראקטיבית (SMC)*
 --menubar: מצב שורת תפריטים macOS
+--no-tui: עם --menubar או --overlay: הרצה ללא ממשק הטרמינל (אין צורך בטרמינל)
 
 קובץ ערכת נושא: צור theme.json ב-$XDG_CONFIG_HOME/mactop או ב-~/.mactop לצבעים מותאמים.
 """
@@ -276,7 +277,8 @@ CLI_HelpText = """
       --unit-disk <יח׳>    יחידת דיסק: auto, byte, kb, mb, gb (ברירת מחדל: auto)
       --unit-temp <יח׳>    יחידת טמפרטורה: celsius, fahrenheit (ברירת מחדל: celsius)
       --pid <pid>         נטר תהליך ספציפי לפי PID
-      --menubar           הפעל כפריט שורת תפריטים macOS (ללא TUI)
+      --menubar           הפעל כפריט שורת תפריטים macOS
+      --no-tui            עם --menubar או --overlay: הרצה ללא ממשק הטרמינל (אין צורך בטרמינל)
       --overlay           הצג חלון HUD צף מעל כל האפליקציות
       --overlay-sections  אזורים נראים מופרדים בפסיקים (לדוגמה cpu,gpu,memory,power)
       --overlay-opacity   שקיפות חלון overlay, 0.15-1.0 (ברירת מחדל: 0.88)
