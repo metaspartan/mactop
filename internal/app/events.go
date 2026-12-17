@@ -351,6 +351,14 @@ func handleInfoFanScroll(direction int) {
 }
 
 func handleGenericMouseEvent(e ui.Event) {
+	// Only the wheel and a left click (process details focus) change anything
+	// on screen. A release or pointer move must not cost a full Clear and
+	// redraw of every widget.
+	switch e.ID {
+	case "<MouseWheelUp>", "<MouseWheelDown>", "<MouseLeft>":
+	default:
+		return
+	}
 	renderMutex.Lock()
 	if handleProcessDetailsMouse(e) {
 		drawScreen(GetCachedTerminalDimensions())

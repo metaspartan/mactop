@@ -15,6 +15,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/gdamore/tcell/v3"
 	"github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
 	w "github.com/metaspartan/gotui/v5/widgets"
@@ -833,6 +834,10 @@ func Run() {
 		stderrLogger.Fatalf("failed to initialize gotui: %v", err)
 	}
 	defer ui.Close()
+	// Clicks and the wheel only. gotui enables tcell's default, which also
+	// reports every pointer move over the window, and mactop uses only clicks
+	// and the wheel.
+	ui.DefaultBackend.Screen.EnableMouse(tcell.MouseButtonEvents)
 
 	// Show branded loading screen immediately — gives instant visual feedback
 	// while metrics subsystems initialize (especially DRAM BW calibration on M5+).
