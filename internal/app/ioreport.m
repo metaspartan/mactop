@@ -5,6 +5,7 @@
 #include "pmp_names.h"
 #include "clpc_keys.h"
 #import <CoreFoundation/CoreFoundation.h>
+#import <CoreGraphics/CoreGraphics.h>
 #import <CoreWLAN/CoreWLAN.h>
 #import <Foundation/Foundation.h>
 #import <IOKit/IOKitLib.h>
@@ -855,6 +856,157 @@ static double readSystemPower(io_connect_t conn) {
     }
   }
   return 0;
+}
+
+// Power of the built-in display's backlight, from SMC "PDBR". On an M5 Max
+// MacBook Pro it read 0.2 / 0.8 / 2.7 / 4.7 W at 5 / 40 / 70 / 100 % brightness
+// with nothing else changed, and PSTR moved by about as much between the two
+// ends (3.3 W against 3.9 W over 32 samples each), so it is part of the
+// system total rather than beside it. It is the backlight alone, not the
+// panel's own electronics. 0 where the key is absent: desktops, for one.
+static double readDisplayBacklightPower(io_connect_t conn) {
+  static int present = -1;
+  if (present < 0) {
+    SMCKeyData_t val;
+    present = SMCReadKey(conn, "PDBR", &val) == kIOReturnSuccess ? 1 : 0;
+  }
+  if (!present)
+    return 0;
+  double w = SMCGetFloatValue(conn, "PDBR");
+  return (w > 0 && w <= kMaxPlausiblePowerWatts) ? w : 0;
+}
+
+// Whether the built-in display is lit: there is one, it is online (the lid
+// is not shut on an external screen) and it is not asleep. 0 on a desktop
+// and where there is no window server to ask.
+static int builtinDisplayIsOn(void) {
+  CGDirectDisplayID ids[8];
+  uint32_t n = 0;
+  if (CGGetOnlineDisplayList(8, ids, &n) != kCGErrorSuccess)
+    return 0;
+  for (uint32_t i = 0; i < n; i++) {
+    if (CGDisplayIsBuiltin(ids[i]))
+      return CGDisplayIsAsleep(ids[i]) ? 0 : 1;
+  }
+  return 0;
+}
+
+// The share of the time the Wi-Fi radio was not in power save, 0..1; below
+// zero when the radio is off, there is none, or it is not known yet. The
+// driver's "WLAN Power" reports give the time spent asleep ("PM Associated
+// Dur" and "PM Unassociated Dur", in ms): about half of an idle connection,
+// none of one that carries traffic.
+// The driver moves its counters once in about five seconds, so the share is
+// worked out from one such step to the next and held in between. A radio
+// that is switched off stops moving them altogether, which is how it is
+// told from one kept awake by traffic: that one still counts what it sends
+// and receives.
+// It has a subscription of its own, a handful of channels that take about
+// 2.6 ms to read; reading them every second did not keep the radio awake.
+static const double kWifiCountersStaleSeconds = 12.0;
+
+static double readWifiAwakeShare(void) {
+  static IOReportSubscriptionRef sub = NULL;
+  static CFMutableDictionaryRef channels = NULL;
+  static CFDictionaryRef prev = NULL;
+  static uint64_t stepNs = 0;
+  static double held = -1;
+  static int failed = 0;
+  if (failed)
+    return -1;
+  if (sub == NULL) {
+    CFDictionaryRef pm = IOReportCopyChannelsInGroup(
+        CFSTR("WLAN Power"), CFSTR("PM Awake"), 0, 0, 0);
+    CFDictionaryRef phy = IOReportCopyChannelsInGroup(
+        CFSTR("WLAN Power"), CFSTR("Phy Activity"), 0, 0, 0);
+    CFMutableDictionaryRef wanted =
+        pm ? CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, pm) : NULL;
+    if (wanted != NULL && phy != NULL)
+      IOReportMergeChannels(wanted, phy, NULL);
+    if (pm != NULL)
+      CFRelease(pm);
+    if (phy != NULL)
+      CFRelease(phy);
+    if (wanted != NULL) {
+      sub = IOReportCreateSubscription(NULL, wanted, &channels, 0, NULL);
+      CFRelease(wanted);
+    }
+    if (sub == NULL || channels == NULL) {
+      failed = 1;
+      return -1;
+    }
+  }
+  static mach_timebase_info_data_t tb = {0, 0};
+  if (tb.denom == 0)
+    mach_timebase_info(&tb);
+  CFDictionaryRef cur = IOReportCreateSamples(sub, channels, NULL);
+  uint64_t nowNs = mach_absolute_time() * tb.numer / tb.denom;
+  if (cur == NULL)
+    return -1;
+  if (prev != NULL) {
+    CFDictionaryRef delta = IOReportCreateSamplesDelta(prev, cur, NULL);
+    CFArrayRef items =
+        delta ? CFDictionaryGetValue(delta, CFSTR("IOReportChannels")) : NULL;
+    int64_t asleepMs = 0, activeUs = 0;
+    for (CFIndex i = 0; items != NULL && i < CFArrayGetCount(items); i++) {
+      CFDictionaryRef item = CFArrayGetValueAtIndex(items, i);
+      CFStringRef nameRef = IOReportChannelGetChannelName(item);
+      char name[48] = {0};
+      if (nameRef == NULL ||
+          !CFStringGetCString(nameRef, name, sizeof(name),
+                              kCFStringEncodingUTF8))
+        continue;
+      int64_t v = IOReportSimpleGetIntegerValue(item, 0);
+      if (v <= 0)
+        continue;
+      if (strncmp(name, "PM ", 3) == 0)
+        asleepMs += v;
+      else if (strcmp(name, "Radio Tx Dur") == 0 ||
+               strcmp(name, "Radio Rx Dur") == 0)
+        activeUs += v;
+    }
+    if (delta != NULL)
+      CFRelease(delta);
+    if (asleepMs > 0 || activeUs > 0) {
+      // The first step seen has no beginning to measure from.
+      if (stepNs != 0 && nowNs > stepNs) {
+        double elapsedMs = (double)(nowNs - stepNs) / 1e6;
+        held = MIN(1.0, MAX(0.0, 1.0 - (double)asleepMs / elapsedMs));
+      }
+      stepNs = nowNs;
+    } else if (stepNs != 0 &&
+               (double)(nowNs - stepNs) / 1e9 > kWifiCountersStaleSeconds) {
+      held = -1;
+      stepNs = 0;
+    }
+    CFRelease(prev);
+  }
+  prev = cur;
+  return held;
+}
+
+// Two more SMC power keys told apart on an M5 Max MacBook Pro by moving one
+// thing at a time:
+//   PN00  the SSD. 0.34 W idle, 0.33 W with two cores busy and the disk
+//         quiet, 2.85 W while 3 GB files were written and read back.
+//   P5SR  the rail the keyboard backlight is on. 0.06 W with the backlight
+//         off, 0.37 W at half and 0.57 W at full brightness, following each
+//         of eight switches. The 0.06 W is something else on the rail and is
+//         taken off, so the figure is the backlight's.
+// Both read 0 where the key is absent.
+static const double kKeyboardRailIdleWatts = 0.06;
+
+static double readOptionalSMCPower(io_connect_t conn, const char *key,
+                                   int slot) {
+  static int present[2] = {-1, -1};
+  if (present[slot] < 0) {
+    SMCKeyData_t val;
+    present[slot] = SMCReadKey(conn, key, &val) == kIOReturnSuccess ? 1 : 0;
+  }
+  if (!present[slot])
+    return 0;
+  double w = SMCGetFloatValue(conn, key);
+  return (w > 0 && w <= kMaxPlausiblePowerWatts) ? w : 0;
 }
 
 // DRAM power from SMC "PZD1", "PZD2", ... (one per die), for when the
@@ -1864,7 +2016,12 @@ typedef struct {
   double gpuSramPower;
   double systemPower;
   double chipPower;
+  double displayPower;
   double dcsPower;
+  double ssdPower;
+  double keyboardPower;
+  int displayOn;
+  double wifiAwake;
   int gpuFreqMHz;
   double gpuActive;
   double aneActive;
@@ -1874,6 +2031,9 @@ typedef struct {
   int eClusterFreqMHz;
   int pClusterFreqMHz;
   int sClusterFreqMHz;
+  int eClusterMaxFreqMHz;
+  int pClusterMaxFreqMHz;
+  int sClusterMaxFreqMHz;
   float socTemp;
   float cpuTemp;
   float gpuTemp;
@@ -3564,6 +3724,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   // (PCPU may appear before MCPU0/MCPU1).
   double eClusterActive = 0, pClusterActive = 0, sClusterActive = 0;
   int eClusterFreq = 0, pClusterFreq = 0, sClusterFreq = 0;
+  // Top DVFS frequency of each cluster, taken from the same state list
+  // (and therefore the same table) the average frequency is computed from.
+  int eClusterMaxFreq = 0, sClusterMaxFreq = 0, mClusterTopFreq = 0,
+      pcpuMaxFreq = 0;
   // M-cluster (M5+) accumulators
   double mClusterActiveSum = 0;
   int mClusterFreqMax = 0;
@@ -3783,6 +3947,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
           int64_t totalTime = 0;
           int64_t activeTime = 0;
           double weightedFreq = 0;
+          int chanMaxFreq = 0;
 
           for (int32_t s = 0; s < stateCount; s++) {
             int64_t residency = IOReportStateGetResidency(item, s);
@@ -3834,6 +3999,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
                   }
                 }
 
+                if (freq > chanMaxFreq) {
+                  chanMaxFreq = freq;
+                }
+
                 // Sanity check freq (usually > 300MHz)
                 if (freq > 0) {
                   weightedFreq += (double)freq * residency;
@@ -3855,6 +4024,9 @@ PowerMetrics samplePowerMetrics(int durationMs) {
               if (avgFreq > eClusterFreq) {
                 eClusterFreq = avgFreq;
               }
+              if (chanMaxFreq > eClusterMaxFreq) {
+                eClusterMaxFreq = chanMaxFreq;
+              }
               if (activePercent > eClusterActive) {
                 eClusterActive = activePercent;
               }
@@ -3865,12 +4037,18 @@ PowerMetrics samplePowerMetrics(int durationMs) {
               if (avgFreq > mClusterFreqMax) {
                 mClusterFreqMax = avgFreq;
               }
+              if (chanMaxFreq > mClusterTopFreq) {
+                mClusterTopFreq = chanMaxFreq;
+              }
             } else if (isPCluster) {
               // PCPU — on M1-M4 this is the Performance cluster,
               // on M5+ this is the Super cluster. Take max across clusters
               // (multi-die chips have P0, P1, P2, P3).
               if (avgFreq > pcpuFreq) {
                 pcpuFreq = avgFreq;
+              }
+              if (chanMaxFreq > pcpuMaxFreq) {
+                pcpuMaxFreq = chanMaxFreq;
               }
               if (activePercent > pcpuActive) {
                 pcpuActive = activePercent;
@@ -3879,6 +4057,7 @@ PowerMetrics samplePowerMetrics(int durationMs) {
             } else if (isSCluster) {
               sClusterActive = activePercent;
               sClusterFreq = avgFreq;
+              sClusterMaxFreq = chanMaxFreq;
             }
           }
         }
@@ -4104,26 +4283,32 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   // On M1-M4 chips (mClusterCount == 0): PCPU = Performance (pCluster), ECPU = Efficiency (eCluster).
   metrics.eClusterActive = eClusterActive;
   metrics.eClusterFreqMHz = eClusterFreq;
+  metrics.eClusterMaxFreqMHz = eClusterMaxFreq;
 
   if (mClusterCount > 0) {
     // M5+ chip: MCPU average -> pCluster, PCPU -> sCluster
     metrics.pClusterActive = mClusterActiveSum / mClusterCount;
     metrics.pClusterFreqMHz = mClusterFreqMax;
+    metrics.pClusterMaxFreqMHz = mClusterTopFreq;
     if (hasPCPU) {
       metrics.sClusterActive = pcpuActive;
       metrics.sClusterFreqMHz = pcpuFreq;
+      metrics.sClusterMaxFreqMHz = pcpuMaxFreq;
     } else {
       metrics.sClusterActive = sClusterActive;
       metrics.sClusterFreqMHz = sClusterFreq;
+      metrics.sClusterMaxFreqMHz = sClusterMaxFreq;
     }
   } else {
     // M1-M4: PCPU -> pCluster, SCPU -> sCluster (if present)
     if (hasPCPU) {
       metrics.pClusterActive = pcpuActive;
       metrics.pClusterFreqMHz = pcpuFreq;
+      metrics.pClusterMaxFreqMHz = pcpuMaxFreq;
     }
     metrics.sClusterActive = sClusterActive;
     metrics.sClusterFreqMHz = sClusterFreq;
+    metrics.sClusterMaxFreqMHz = sClusterMaxFreq;
   }
 
   // Prefer whole-CPU energy totals; fall back to the sum of cluster-type
@@ -4370,7 +4555,15 @@ PowerMetrics samplePowerMetrics(int durationMs) {
 
   if (g_smcConn) {
     metrics.systemPower = readSystemPower(g_smcConn);
+    metrics.displayPower = readDisplayBacklightPower(g_smcConn);
+    metrics.ssdPower = readOptionalSMCPower(g_smcConn, "PN00", 0);
+    metrics.keyboardPower =
+        MAX(0.0, readOptionalSMCPower(g_smcConn, "P5SR", 1) -
+                     kKeyboardRailIdleWatts);
   }
+
+  metrics.displayOn = builtinDisplayIsOn();
+  metrics.wifiAwake = readWifiAwakeShare();
 
   // Read fan data
   metrics.fanCount = readFanInfo(metrics.fans, 8);

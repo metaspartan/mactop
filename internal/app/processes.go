@@ -185,7 +185,27 @@ func processStateString(stat C.char) string {
 	}
 }
 
+// getProcessList returns the processes by CPU share, the busiest first, and
+// no more than 500 of them.
 func getProcessList(systemGpuPercent float64) ([]ProcessMetrics, error) {
+	processes, err := getAllProcesses(systemGpuPercent)
+	if err != nil || processes == nil {
+		return processes, err
+	}
+
+	sort.Slice(processes, func(i, j int) bool {
+		return processes[i].CPU > processes[j].CPU
+	})
+
+	if filterPID == 0 && len(processes) > 500 {
+		processes = processes[:500]
+	}
+
+	return processes, nil
+}
+
+// getAllProcesses returns every process in the order the kernel lists them.
+func getAllProcesses(systemGpuPercent float64) ([]ProcessMetrics, error) {
 	var mib []C.int
 	var mibLen C.u_int
 
@@ -259,14 +279,6 @@ func getProcessList(systemGpuPercent float64) ([]ProcessMetrics, error) {
 	prevProcessTimes = nextProcessTimes
 
 	updateProcessGPUMetrics(processes, now, systemGpuPercent)
-
-	sort.Slice(processes, func(i, j int) bool {
-		return processes[i].CPU > processes[j].CPU
-	})
-
-	if filterPID == 0 && len(processes) > 500 {
-		processes = processes[:500]
-	}
 
 	return processes, nil
 }

@@ -8,7 +8,7 @@ import (
 
 /*
 #cgo CFLAGS: -x objective-c
-#cgo LDFLAGS: -framework CoreFoundation -framework IOKit -framework Foundation -framework CoreWLAN -lIOReport
+#cgo LDFLAGS: -framework CoreFoundation -framework CoreGraphics -framework IOKit -framework Foundation -framework CoreWLAN -lIOReport
 #include <mach/mach_host.h>
 #include <mach/processor_info.h>
 #include <mach/mach_init.h>
@@ -70,7 +70,12 @@ typedef struct {
     double gpuSramPower;
     double systemPower;
     double chipPower;
+    double displayPower;
     double dcsPower;
+    double ssdPower;
+    double keyboardPower;
+    int displayOn;
+    double wifiAwake;
     int gpuFreqMHz;
     double gpuActive;
     double aneActive;
@@ -80,6 +85,9 @@ typedef struct {
     int eClusterFreqMHz;
     int pClusterFreqMHz;
     int sClusterFreqMHz;
+    int eClusterMaxFreqMHz;
+    int pClusterMaxFreqMHz;
+    int sClusterMaxFreqMHz;
     float socTemp;
     float cpuTemp;
     float gpuTemp;
@@ -159,8 +167,19 @@ type SocMetrics struct {
 	// ChipPower is the whole chip by the AppleCLPC driver's account; 0 where
 	// that report is not known.
 	ChipPower float64 `json:"chip_power,omitempty"`
+	// DisplayPower is the built-in display's backlight; 0 without one.
+	DisplayPower float64 `json:"display_power,omitempty"`
 	// DCSPower is the memory controller, apart from the memory itself.
-	DCSPower        float64 `json:"dcs_power,omitempty"`
+	DCSPower float64 `json:"dcs_power,omitempty"`
+	// SSDPower is the internal SSD and KeyboardPower the keyboard backlight,
+	// both from SMC rails; 0 where the keys are absent.
+	SSDPower      float64 `json:"ssd_power,omitempty"`
+	KeyboardPower float64 `json:"keyboard_power,omitempty"`
+	// DisplayOn is whether the built-in display is lit.
+	DisplayOn bool `json:"display_on,omitempty"`
+	// WiFiAwake is the share of the sample the Wi-Fi radio was out of power
+	// save, 0..1; below zero when it is off or unknown.
+	WiFiAwake       float64 `json:"wifi_awake"`
 	TotalPower      float64 `json:"total_power"`
 	GPUFreqMHz      int32   `json:"gpu_freq_mhz"`
 	GPUActive       float64 `json:"gpu_active"`
@@ -170,6 +189,9 @@ type SocMetrics struct {
 	EClusterFreqMHz int32   `json:"e_cluster_freq_mhz"`
 	PClusterFreqMHz int32   `json:"p_cluster_freq_mhz"`
 	SClusterFreqMHz int32   `json:"s_cluster_freq_mhz,omitempty"`
+	EClusterMaxMHz  int32   `json:"e_cluster_max_freq_mhz,omitempty"`
+	PClusterMaxMHz  int32   `json:"p_cluster_max_freq_mhz,omitempty"`
+	SClusterMaxMHz  int32   `json:"s_cluster_max_freq_mhz,omitempty"`
 	SocTemp         float32 `json:"soc_temp"`
 	CPUTemp         float32 `json:"cpu_temp"`
 	GPUTemp         float32 `json:"gpu_temp"`
@@ -318,7 +340,12 @@ func sampleSocMetrics(durationMs int) SocMetrics {
 		GPUSRAMPower:     float64(pm.gpuSramPower),
 		SystemPower:      float64(pm.systemPower),
 		ChipPower:        float64(pm.chipPower),
+		DisplayPower:     float64(pm.displayPower),
 		DCSPower:         float64(pm.dcsPower),
+		SSDPower:         float64(pm.ssdPower),
+		KeyboardPower:    float64(pm.keyboardPower),
+		DisplayOn:        pm.displayOn != 0,
+		WiFiAwake:        float64(pm.wifiAwake),
 		TotalPower:       float64(pm.cpuPower) + float64(pm.gpuPower) + float64(pm.anePower) + float64(pm.dramPower) + float64(pm.gpuSramPower),
 		GPUFreqMHz:       int32(pm.gpuFreqMHz),
 		GPUActive:        float64(pm.gpuActive),
@@ -328,6 +355,9 @@ func sampleSocMetrics(durationMs int) SocMetrics {
 		EClusterFreqMHz:  int32(pm.eClusterFreqMHz),
 		PClusterFreqMHz:  int32(pm.pClusterFreqMHz),
 		SClusterFreqMHz:  int32(pm.sClusterFreqMHz),
+		EClusterMaxMHz:   int32(pm.eClusterMaxFreqMHz),
+		PClusterMaxMHz:   int32(pm.pClusterMaxFreqMHz),
+		SClusterMaxMHz:   int32(pm.sClusterMaxFreqMHz),
 		SocTemp:          float32(pm.socTemp),
 		CPUTemp:          float32(pm.cpuTemp),
 		GPUTemp:          float32(pm.gpuTemp),
