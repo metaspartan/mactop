@@ -1475,15 +1475,14 @@ func formatFanSummaryLine(fans []FanInfo, compact bool) string {
 	parts := make([]string, 0, len(fans))
 	for _, fan := range fans {
 		if !fan.TachReadable {
-			parts = append(parts, i18n.T("Info_NotAvailable"))
-		} else {
-			parts = append(parts, fmt.Sprintf("%d", fan.ActualRPM))
+			continue
 		}
+		parts = append(parts, fmt.Sprintf("%d", fan.ActualRPM))
+	}
+	if len(parts) == 0 {
+		return ""
 	}
 	if len(parts) == 1 {
-		if !fans[0].TachReadable {
-			return fmt.Sprintf("Fan: %s", parts[0])
-		}
 		return fmt.Sprintf("Fan: %s RPM", parts[0])
 	}
 	sep := " / "

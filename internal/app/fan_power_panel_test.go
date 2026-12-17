@@ -16,8 +16,15 @@ func TestFormatFanSummaryLine(t *testing.T) {
 		t.Fatalf("single fan: got %q, want %q", got, "Fan: 1200 RPM")
 	}
 	unreadable := []FanInfo{{ID: 0, Name: "Fan 0", ActualRPM: 0, TachReadable: false}}
-	if got := formatFanSummaryLine(unreadable, false); !strings.HasPrefix(got, "Fan: ") || strings.Contains(got, "RPM") {
-		t.Fatalf("unreadable single fan: got %q", got)
+	if got := formatFanSummaryLine(unreadable, false); got != "" {
+		t.Fatalf("unreadable single fan: got %q, want empty string", got)
+	}
+	allUnreadable := []FanInfo{
+		{ID: 0, Name: "Fan 0", ActualRPM: 0, TachReadable: false},
+		{ID: 1, Name: "Fan 1", ActualRPM: 0, TachReadable: false},
+	}
+	if got := formatFanSummaryLine(allUnreadable, false); got != "" {
+		t.Fatalf("all unreadable fans: got %q, want empty string", got)
 	}
 	dual := []FanInfo{
 		{ID: 0, Name: "Fan 0", ActualRPM: 1350, TachReadable: true},
