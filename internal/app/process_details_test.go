@@ -10,7 +10,6 @@ import (
 
 	"github.com/mattn/go-runewidth"
 	ui "github.com/metaspartan/gotui/v5"
-	w "github.com/metaspartan/gotui/v5/widgets"
 )
 
 func TestParseProcessArguments(t *testing.T) {
@@ -168,7 +167,7 @@ func TestProcessDetailsSelectionSurvivesRefresh(t *testing.T) {
 		searchText, currentConfig.DefaultLayout = originalSearch, originalLayout
 	})
 	currentConfig.DefaultLayout = LayoutDefault
-	processList = w.NewList()
+	processList = newStickyHeaderList()
 	processList.Rows = []string{"header", "first", "second"}
 	processList.SelectedRow = 1
 	for _, filtered := range []bool{false, true} {

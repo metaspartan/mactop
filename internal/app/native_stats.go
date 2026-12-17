@@ -15,6 +15,7 @@ package app
 #include <net/if.h>
 #include <net/if_dl.h>
 #include <net/if_media.h>
+#include <net/route.h>
 #include <sys/socket.h>
 #include <sys/ioctl.h>
 #include <IOKit/IOKitLib.h>
@@ -821,10 +822,69 @@ int get_storage_devices(storage_device_info_t *devices, int max_devices) {
     IOObjectRelease(iter);
     return count;
 }
+typedef struct {
+    char name[32];
+    uint64_t bytes_sent;
+    uint64_t bytes_recv;
+    uint64_t packets_sent;
+    uint64_t packets_recv;
+} net_stat_64_t;
+
+int get_network_stats_64(net_stat_64_t *stats, int max_stats) {
+    int mib[6] = {CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0};
+    size_t len = 0;
+    if (sysctl(mib, 6, NULL, &len, NULL, 0) < 0 || len == 0) {
+        return -1;
+    }
+    char *buf = (char *)malloc(len);
+    if (buf == NULL) {
+        return -1;
+    }
+    if (sysctl(mib, 6, buf, &len, NULL, 0) < 0) {
+        free(buf);
+        return -1;
+    }
+    int count = 0;
+    char *next = buf;
+    char *lim = buf + len;
+    while (next < lim && count < max_stats) {
+        struct if_msghdr *ifm = (struct if_msghdr *)next;
+        if (ifm->ifm_msglen == 0) {
+            break;
+        }
+        next += ifm->ifm_msglen;
+        if (ifm->ifm_type != RTM_IFINFO2) {
+            continue;
+        }
+        struct if_msghdr2 *if2m = (struct if_msghdr2 *)ifm;
+        if ((if2m->ifm_flags & IFF_LOOPBACK) != 0) {
+            continue;
+        }
+        struct sockaddr_dl *sdl = (struct sockaddr_dl *)(if2m + 1);
+        if (sdl->sdl_nlen == 0) {
+            continue;
+        }
+        size_t nlen = sdl->sdl_nlen;
+        if (nlen >= sizeof(stats[count].name)) {
+            nlen = sizeof(stats[count].name) - 1;
+        }
+        memcpy(stats[count].name, sdl->sdl_data, nlen);
+        stats[count].name[nlen] = '\0';
+        stats[count].bytes_sent = if2m->ifm_data.ifi_obytes;
+        stats[count].bytes_recv = if2m->ifm_data.ifi_ibytes;
+        stats[count].packets_sent = if2m->ifm_data.ifi_opackets;
+        stats[count].packets_recv = if2m->ifm_data.ifi_ipackets;
+        count++;
+    }
+    free(buf);
+    return count;
+}
+
 */
 import "C"
 import (
 	"fmt"
+	"strings"
 	"time"
 	"unsafe"
 )
@@ -1055,8 +1115,46 @@ type NativeNetMetric struct {
 	PacketsRecv uint64
 }
 
-// GetNativeNetworkMetrics returns network statistics for all interfaces
+func shouldExcludeNetworkInterface(name string) bool {
+	for _, prefix := range []string{"lo", "utun", "bridge", "gif", "stf", "ipsec", "tun", "tap", "ppp", "feth"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 func GetNativeNetworkMetrics() (map[string]NativeNetMetric, error) {
+	maxStats := 128
+	stats := make([]C.net_stat_64_t, maxStats)
+	count := C.get_network_stats_64(&stats[0], C.int(maxStats))
+	if count >= 0 {
+		metrics := make(map[string]NativeNetMetric)
+		for i := 0; i < int(count); i++ {
+			name := C.GoString(&stats[i].name[0])
+			if name == "" || shouldExcludeNetworkInterface(name) {
+				continue
+			}
+			m := NativeNetMetric{
+				Name:        name,
+				BytesSent:   uint64(stats[i].bytes_sent),
+				BytesRecv:   uint64(stats[i].bytes_recv),
+				PacketsSent: uint64(stats[i].packets_sent),
+				PacketsRecv: uint64(stats[i].packets_recv),
+			}
+			if existing, ok := metrics[name]; ok {
+				existing.BytesSent += m.BytesSent
+				existing.BytesRecv += m.BytesRecv
+				existing.PacketsSent += m.PacketsSent
+				existing.PacketsRecv += m.PacketsRecv
+				metrics[name] = existing
+			} else {
+				metrics[name] = m
+			}
+		}
+		return metrics, nil
+	}
+
 	var ifap *C.struct_ifaddrs
 	if C.getifaddrs(&ifap) != 0 {
 		return nil, fmt.Errorf("getifaddrs failed")
@@ -1080,6 +1178,9 @@ func GetNativeNetworkMetrics() (map[string]NativeNetMetric, error) {
 		}
 
 		name := C.GoString(ifa.ifa_name)
+		if shouldExcludeNetworkInterface(name) {
+			continue
+		}
 
 		m := NativeNetMetric{
 			Name:        name,

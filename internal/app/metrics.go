@@ -847,7 +847,7 @@ func updatePrometheusSensors(fans []FanInfo, sensors []TempSensor) {
 // only the CPU and GPU averages, so the per-sensor SMC reads can be skipped.
 // Headless mode samples elsewhere and keeps the C default (full list).
 func wantAllTemps() bool {
-	return currentConfig.DefaultLayout == LayoutFan || prometheusPort != ""
+	return currentConfig.DefaultLayout == LayoutFan || prometheusPort != "" || menubar
 }
 
 func shouldCollectPorts() bool {

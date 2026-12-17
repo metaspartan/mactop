@@ -62,7 +62,7 @@ func setupUI() {
 	updateHelpText()
 	stderrLogger.Printf("Model: %s\nE-Core Count: %d\nP-Core Count: %d\nS-Core Count: %d\nGPU Core Count: %d", modelName, eCoreCount, pCoreCount, sCoreCount, gpuCoreCount)
 
-	processList = w.NewList()
+	processList = newStickyHeaderList()
 	processList.Title = i18n.T("TUI_ProcessList")
 	processList.TextStyle = ui.NewStyle(ui.ColorGreen)
 	processList.WrapText = false
@@ -1455,6 +1455,10 @@ func updatePowerChartText(cpuMetrics CPUMetrics, thermalStr string) {
 		)
 	}
 
+	if line := formatFanSummaryLine(cpuMetrics.Fans, isCompactLayout()); line != "" {
+		PowerChart.Text += "\n" + line
+	}
+
 	if line := formatBatteryLine(); line != "" {
 		PowerChart.Text += "\n" + line
 	}
@@ -1462,6 +1466,31 @@ func updatePowerChartText(cpuMetrics CPUMetrics, thermalStr string) {
 	if line := powerSupplyLine(); line != "" {
 		PowerChart.Text += "\n" + line
 	}
+}
+
+func formatFanSummaryLine(fans []FanInfo, compact bool) string {
+	if len(fans) == 0 {
+		return ""
+	}
+	parts := make([]string, 0, len(fans))
+	for _, fan := range fans {
+		if !fan.TachReadable {
+			parts = append(parts, i18n.T("Info_NotAvailable"))
+		} else {
+			parts = append(parts, fmt.Sprintf("%d", fan.ActualRPM))
+		}
+	}
+	if len(parts) == 1 {
+		if !fans[0].TachReadable {
+			return fmt.Sprintf("Fan: %s", parts[0])
+		}
+		return fmt.Sprintf("Fan: %s RPM", parts[0])
+	}
+	sep := " / "
+	if compact {
+		sep = "/"
+	}
+	return fmt.Sprintf("Fans: %s RPM", strings.Join(parts, sep))
 }
 
 func updateMemoryGaugeTitle(memoryMetrics MemoryMetrics) {

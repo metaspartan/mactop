@@ -26,14 +26,14 @@ func init() {
 }
 
 var (
-	version                                                     = "v2.1.6"
+	version                                                     = "v2.1.7"
 	cpuGauge, gpuGauge, memoryGauge, aneGauge                   *w.Gauge
 	mainBlock                                                   *ui.Block
 	modelText, PowerChart, NetworkInfo, helpText, infoParagraph *w.Paragraph
 	tbInfoParagraph                                             *w.Paragraph
 	fanStatusPanel, fanTempPanel, fanControlPanel               *w.Paragraph
 	grid                                                        *ui.Grid
-	processList                                                 *w.List
+	processList                                                 *stickyHeaderList
 	// Search state
 	searchMode        bool
 	searchText        string

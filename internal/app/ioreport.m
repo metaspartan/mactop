@@ -346,7 +346,7 @@ static void loadCpuFrequencies() {
     io_name_t name;
     IORegistryEntryGetName(entry, name);
 
-    if (strcmp(name, "pmgr") == 0) {
+    if (strncmp(name, "pmgr", 4) == 0) {
       CFMutableDictionaryRef properties = NULL;
       if (IORegistryEntryCreateCFProperties(
               entry, &properties, kCFAllocatorDefault, 0) == kIOReturnSuccess) {
@@ -426,7 +426,7 @@ static void loadGpuFrequencies() {
     io_name_t name;
     IORegistryEntryGetName(entry, name);
 
-    if (strcmp(name, "pmgr") == 0 || strcmp(name, "clpc") == 0) {
+    if (strncmp(name, "pmgr", 4) == 0 || strcmp(name, "clpc") == 0) {
       CFMutableDictionaryRef properties = NULL;
       if (IORegistryEntryCreateCFProperties(
               entry, &properties, kCFAllocatorDefault, 0) == kIOReturnSuccess) {
@@ -508,6 +508,8 @@ static void loadGpuFrequencies() {
       }
     }
     IOObjectRelease(entry);
+    if (g_gpu_freq_count > 0)
+      break;
   }
   IOObjectRelease(iterator);
 }
@@ -2152,6 +2154,20 @@ static int isExactAggregateDCSChannel(const char *chn) {
   return 0;
 }
 
+static int isTotalDCSChannel(const char *chn) {
+  if (chn == NULL)
+    return 0;
+  return strcmp(chn, "TOTAL DCS") == 0 || strcmp(chn, "TOTAL DCS RD") == 0 ||
+         strcmp(chn, "TOTAL DCS WR") == 0;
+}
+
+static int isPrimAggregateDCSChannel(const char *chn) {
+  if (chn == NULL)
+    return 0;
+  return strcmp(chn, "PRIM DCS") == 0 || strcmp(chn, "PRIM DCS RD") == 0 ||
+         strcmp(chn, "PRIM DCS WR") == 0;
+}
+
 static int isPartitionDCSChannel(const char *chn) {
   if (chn == NULL)
     return 0;
@@ -2164,8 +2180,21 @@ static int isPartitionDCSChannel(const char *chn) {
 
 static int isClientDCSChannel(const char *chn) {
   return chn != NULL && !isExactAggregateDCSChannel(chn) &&
+         !isTotalDCSChannel(chn) && !isPrimAggregateDCSChannel(chn) &&
          !isPartitionDCSChannel(chn) &&
          strstr(chn, " DCS ") != NULL;
+}
+
+static int isAccClusterChannel(const char *chn, const char *prefix) {
+  if (chn == NULL || prefix == NULL)
+    return 0;
+  size_t len = strlen(prefix);
+  if (strncmp(chn, prefix, len) != 0)
+    return 0;
+  const char *p = chn + len;
+  while (*p >= '0' && *p <= '9')
+    p++;
+  return *p == '\0';
 }
 
 static int validIOReportCounter(int64_t val) {
@@ -3740,6 +3769,12 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   int64_t amcExactDcsReadBytes = 0;
   int64_t amcExactDcsWriteBytes = 0;
   int64_t amcExactDcsCombinedBytes = 0;
+  int64_t amcTotalDcsReadBytes = 0;
+  int64_t amcTotalDcsWriteBytes = 0;
+  int64_t amcTotalDcsCombinedBytes = 0;
+  int64_t amcPrimDcsReadBytes = 0;
+  int64_t amcPrimDcsWriteBytes = 0;
+  int64_t amcPrimDcsCombinedBytes = 0;
   int64_t amcPartitionDcsReadBytes = 0;
   int64_t amcPartitionDcsWriteBytes = 0;
   int64_t amcPartitionDcsCombinedBytes = 0;
@@ -3749,6 +3784,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   int64_t amcRequestWriteBytes = 0;
   int hasAmcExactDcsDirectional = 0;
   int hasAmcExactDcsCombined = 0;
+  int hasAmcTotalDcsDirectional = 0;
+  int hasAmcTotalDcsCombined = 0;
+  int hasAmcPrimDcsDirectional = 0;
+  int hasAmcPrimDcsCombined = 0;
   int hasAmcPartitionDcsDirectional = 0;
   int hasAmcPartitionDcsCombined = 0;
   int hasAmcClientDcs = 0;
@@ -3930,16 +3969,16 @@ PowerMetrics samplePowerMetrics(int durationMs) {
         if (strcmp(sub, "CPU Complex Performance States") != 0)
           continue;
 
-        // Check MCPU first — on M5+ chips, MCPU0/MCPU1 contain "CPU0"/"CPU1"
-        // which would falsely match the E-cluster/P-cluster fallbacks.
-        int isMCluster = (strstr(chn, "MCPU") != NULL);
-        int isSCluster = (strstr(chn, "SCPU") != NULL);
+        int isMCluster = (strstr(chn, "MCPU") != NULL) ||
+                         isAccClusterChannel(chn, "MACC");
+        int isSCluster = (strstr(chn, "SCPU") != NULL) ||
+                         isAccClusterChannel(chn, "SACC");
 
-        // E-Cluster: ECPU (M1-M4), or legacy CPU0 fallback (but NOT MCPU0)
         int isECluster = (strstr(chn, "ECPU") != NULL) ||
+                         isAccClusterChannel(chn, "EACC") ||
                          (!isMCluster && strcmp(chn, "CPU0") == 0);
-        // P-Cluster: PCPU (all chips), or legacy CPU1 fallback (but NOT MCPU1)
         int isPCluster = (strstr(chn, "PCPU") != NULL) ||
+                         isAccClusterChannel(chn, "PACC") ||
                          (!isMCluster && strcmp(chn, "CPU1") == 0);
 
         if (isECluster || isPCluster || isSCluster || isMCluster) {
@@ -4094,6 +4133,28 @@ PowerMetrics samplePowerMetrics(int durationMs) {
         } else {
           amcExactDcsCombinedBytes += val;
           hasAmcExactDcsCombined = 1;
+        }
+      } else if (isTotalDCSChannel(chn)) {
+        if (direction == 1) {
+          amcTotalDcsReadBytes += val;
+          hasAmcTotalDcsDirectional = 1;
+        } else if (direction == 2) {
+          amcTotalDcsWriteBytes += val;
+          hasAmcTotalDcsDirectional = 1;
+        } else {
+          amcTotalDcsCombinedBytes += val;
+          hasAmcTotalDcsCombined = 1;
+        }
+      } else if (isPrimAggregateDCSChannel(chn)) {
+        if (direction == 1) {
+          amcPrimDcsReadBytes += val;
+          hasAmcPrimDcsDirectional = 1;
+        } else if (direction == 2) {
+          amcPrimDcsWriteBytes += val;
+          hasAmcPrimDcsDirectional = 1;
+        } else {
+          amcPrimDcsCombinedBytes += val;
+          hasAmcPrimDcsCombined = 1;
         }
       } else if (isPartitionDCSChannel(chn)) {
         if (direction == 1) {
@@ -4300,15 +4361,20 @@ PowerMetrics samplePowerMetrics(int durationMs) {
       metrics.sClusterMaxFreqMHz = sClusterMaxFreq;
     }
   } else {
-    // M1-M4: PCPU -> pCluster, SCPU -> sCluster (if present)
     if (hasPCPU) {
       metrics.pClusterActive = pcpuActive;
       metrics.pClusterFreqMHz = pcpuFreq;
       metrics.pClusterMaxFreqMHz = pcpuMaxFreq;
     }
-    metrics.sClusterActive = sClusterActive;
-    metrics.sClusterFreqMHz = sClusterFreq;
-    metrics.sClusterMaxFreqMHz = sClusterMaxFreq;
+    if (sClusterFreq == 0 && sClusterMaxFreq == 0 && hasPCPU && g_expected_scores > 0) {
+      metrics.sClusterActive = pcpuActive;
+      metrics.sClusterFreqMHz = pcpuFreq;
+      metrics.sClusterMaxFreqMHz = pcpuMaxFreq;
+    } else {
+      metrics.sClusterActive = sClusterActive;
+      metrics.sClusterFreqMHz = sClusterFreq;
+      metrics.sClusterMaxFreqMHz = sClusterMaxFreq;
+    }
   }
 
   // Prefer whole-CPU energy totals; fall back to the sum of cluster-type
@@ -4363,19 +4429,31 @@ PowerMetrics samplePowerMetrics(int durationMs) {
       metrics.dramPower = smcDramW;
   }
 
-  if (hasAmcExactDcsDirectional) {
+  if (amcExactDcsReadBytes + amcExactDcsWriteBytes > 0) {
     metrics.dramReadBytes = amcExactDcsReadBytes;
     metrics.dramWriteBytes = amcExactDcsWriteBytes;
-  } else if (hasAmcExactDcsCombined) {
+  } else if (amcExactDcsCombinedBytes > 0) {
     metrics.dramReadBytes = amcExactDcsCombinedBytes / 2;
     metrics.dramWriteBytes = amcExactDcsCombinedBytes - metrics.dramReadBytes;
-  } else if (hasAmcPartitionDcsDirectional) {
+  } else if (amcTotalDcsReadBytes + amcTotalDcsWriteBytes > 0) {
+    metrics.dramReadBytes = amcTotalDcsReadBytes;
+    metrics.dramWriteBytes = amcTotalDcsWriteBytes;
+  } else if (amcTotalDcsCombinedBytes > 0) {
+    metrics.dramReadBytes = amcTotalDcsCombinedBytes / 2;
+    metrics.dramWriteBytes = amcTotalDcsCombinedBytes - metrics.dramReadBytes;
+  } else if (amcPrimDcsReadBytes + amcPrimDcsWriteBytes > 0) {
+    metrics.dramReadBytes = amcPrimDcsReadBytes;
+    metrics.dramWriteBytes = amcPrimDcsWriteBytes;
+  } else if (amcPrimDcsCombinedBytes > 0) {
+    metrics.dramReadBytes = amcPrimDcsCombinedBytes / 2;
+    metrics.dramWriteBytes = amcPrimDcsCombinedBytes - metrics.dramReadBytes;
+  } else if (amcPartitionDcsReadBytes + amcPartitionDcsWriteBytes > 0) {
     metrics.dramReadBytes = amcPartitionDcsReadBytes;
     metrics.dramWriteBytes = amcPartitionDcsWriteBytes;
-  } else if (hasAmcPartitionDcsCombined) {
+  } else if (amcPartitionDcsCombinedBytes > 0) {
     metrics.dramReadBytes = amcPartitionDcsCombinedBytes / 2;
     metrics.dramWriteBytes = amcPartitionDcsCombinedBytes - metrics.dramReadBytes;
-  } else if (hasAmcClientDcs) {
+  } else if (amcClientDcsReadBytes + amcClientDcsWriteBytes > 0) {
     metrics.dramReadBytes = amcClientDcsReadBytes;
     metrics.dramWriteBytes = amcClientDcsWriteBytes;
   }
@@ -4397,6 +4475,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
 
   int hasDirectDramSource = hasAmcExactDcsDirectional ||
                             hasAmcExactDcsCombined ||
+                            hasAmcTotalDcsDirectional ||
+                            hasAmcTotalDcsCombined ||
+                            hasAmcPrimDcsDirectional ||
+                            hasAmcPrimDcsCombined ||
                             hasAmcPartitionDcsDirectional ||
                             hasAmcPartitionDcsCombined ||
                             hasAmcClientDcs;
