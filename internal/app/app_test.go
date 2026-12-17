@@ -251,6 +251,7 @@ func resetANETestState(t *testing.T) {
 	maxANEBWSeenBits.Store(0)
 	aneBWModeLatched.Store(false)
 	aneResidencyLatched.Store(false)
+	aneWattsSeen.Store(false)
 }
 
 func TestANEUtilizationAndLabelMode(t *testing.T) {
@@ -275,6 +276,9 @@ func TestANEUtilizationAndLabelMode(t *testing.T) {
 	}
 
 	// 3. Dead energy counter, traffic flowing (macOS 27): BW estimate + latch.
+	// That is another machine than the one of steps 1 and 2: a session that
+	// has seen ANE power stays with power.
+	aneWattsSeen.Store(false)
 	bw := CPUMetrics{ANEBW: 2.0}
 	if got := aneUtilizationPercent(bw); got != 50.0 { // ref floor 4.0
 		t.Fatalf("bw path: got %v, want 50", got)
@@ -430,7 +434,8 @@ func TestANERefHysteresis(t *testing.T) {
 }
 
 // TestANEResidencyTier covers the PMP state-residency utilization source
-// (macOS 27/M5), which outranks both estimates.
+// (macOS 27/M5), which outranks the bandwidth estimate and gives way to
+// power wherever the engine's power is reported.
 func TestANEResidencyTier(t *testing.T) {
 	resetANETestState(t)
 
@@ -448,15 +453,50 @@ func TestANEResidencyTier(t *testing.T) {
 		t.Fatal("residency tier must latch the residency flag")
 	}
 
-	// Residency WITH working watts: residency still preferred for the percent,
-	// but the label stays in watts form (no latch).
+	// Residency WITH working watts: the percent follows power (W/8), since
+	// residency only says the engine is awake, and the label stays in watts
+	// form (no latch).
 	resetANETestState(t)
 	both := CPUMetrics{ANEActive: 40, ANEW: 1.0}
-	if got := aneUtilizationPercent(both); got != 40 {
-		t.Fatalf("residency+power: got %v, want 40", got)
+	if got := aneUtilizationPercent(both); got != 12.5 {
+		t.Fatalf("residency+power: got %v, want 12.5", got)
 	}
 	if aneBWModeLatched.Load() || aneBWLabelMode(both) {
 		t.Fatal("working watts must keep the wattage label even with residency")
+	}
+	// The floor is held for seconds after a job ends. With power known to
+	// be reported, an engine drawing nothing reads 0%, in watts form.
+	held := CPUMetrics{ANEActive: 100, ANEBW: 8.0}
+	if got := aneUtilizationPercent(held); got != 0 {
+		t.Fatalf("floor held after the job: got %v, want 0", got)
+	}
+	if aneBWLabelMode(held) {
+		t.Fatal("an idle engine with reported power must keep the wattage label")
+	}
+}
+
+func TestSuperCoreSensorGroup(t *testing.T) {
+	m5max := SystemInfo{CoreCount: 18, PCoreCount: 12, SCoreCount: 6}
+	for key, want := range map[string]string{
+		"Tp00": "CPU S-Core", "Tp1g": "CPU S-Core",
+		"Tm00": "CPU P-Core",
+		"Ts0P": "Other", "Tf06": "Other",
+		"Tg08": "", "TN00": "", "TD00": "", "TP0b": "",
+	} {
+		if got := superCoreSensorGroup(key, m5max); got != want {
+			t.Errorf("M5 Max, %s: got %q, want %q", key, got, want)
+		}
+	}
+	// Chips without both kinds of core keep the table.
+	for _, sysInfo := range []SystemInfo{
+		{CoreCount: 10, ECoreCount: 4, PCoreCount: 6},
+		{CoreCount: 10, ECoreCount: 4, SCoreCount: 6},
+	} {
+		for _, key := range []string{"Tp00", "Tm00", "Ts00", "Tf04"} {
+			if got := superCoreSensorGroup(key, sysInfo); got != "" {
+				t.Errorf("%+v, %s: got %q, want \"\"", sysInfo, key, got)
+			}
+		}
 	}
 }
 

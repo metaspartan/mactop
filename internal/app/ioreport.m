@@ -2311,6 +2311,15 @@ static int g_cpu_key_count = 0;
 static char g_gpu_keys[64][5];
 static int g_gpu_key_count = 0;
 
+// Chips with both performance and super cores (M5 Pro and Max) use the
+// second letter of a temperature key differently from the chips the table in
+// tempSensorName was written for; see superCoreSensorGroup in info.go for
+// the measurements. "Tp" is the super cluster and "Tm" the performance
+// cluster there, and "Ts" and "Tf" are not cores of one kind.
+static bool hasSuperAndPerformanceCores(void) {
+  return g_expected_scores > 0 && g_expected_pcores > 0;
+}
+
 static const char *tempSensorName(const char *key) {
   // NVMe SMART sensors use 'Nv' prefix (non-SMC, synthetic keys)
   if (key[0] == 'N' && key[1] == 'v')
@@ -2333,6 +2342,18 @@ static const char *tempSensorName(const char *key) {
     return "CPU Die"; // TCMb, TCMz = die max
   if (key[1] == 'C' && key[2] == 'D')
     return "CPU Die"; // TCDX = die aggregate
+
+  if (hasSuperAndPerformanceCores()) {
+    switch (key[1]) {
+    case 'p':
+      return "CPU S-Core";
+    case 'm':
+      return "CPU P-Core";
+    case 's':
+    case 'f':
+      return "Other";
+    }
+  }
 
   switch (key[1]) {
   case 'p':
@@ -2414,8 +2435,15 @@ static void loadSMCTempKeys() {
     if (keyInfo.dataType != 1718383648)
       continue;
 
-    // CPU Keys: Tp*, Te*, and Ts* (only if chip has S-cores)
-    if ((key[0] == 'T' && (key[1] == 'p' || key[1] == 'e' || (key[1] == 's' && g_expected_scores > 0)))) {
+    // CPU Keys: Tp*, Te*, and Ts* (only if chip has S-cores); with both
+    // performance and super cores, Tp* and Tm* instead, as Ts* is not the
+    // cores there and would pull the CPU temperature towards the two of its
+    // keys that sit near room temperature.
+    bool cpuKey = hasSuperAndPerformanceCores()
+                      ? (key[1] == 'p' || key[1] == 'm')
+                      : (key[1] == 'p' || key[1] == 'e' ||
+                         (key[1] == 's' && g_expected_scores > 0));
+    if (key[0] == 'T' && cpuKey) {
       if (g_cpu_key_count < 64) {
         strcpy(g_cpu_keys[g_cpu_key_count++], key);
       }
@@ -4030,7 +4058,12 @@ PowerMetrics samplePowerMetrics(int durationMs) {
         // under full Foundation Models load — handle it as the combined total.
         if (stateCount > 1 && strcmp(sub, "AF BW") == 0 &&
             isAneBwDirectionChannel(chn)) {
-          double avgGBs = stateBinAverage(item, false);
+          // The lowest bin counts as 0, as it does for the DRAM histograms:
+          // it is the floor bin, where an idle link sits. Read at its label
+          // it gave an M5 Max 8 GB/s of ANE traffic (2 GB/s for each of two
+          // links, read and write) for as long as the engine was awake,
+          // whether or not anything moved.
+          double avgGBs = stateBinAverage(item, true);
           if (avgGBs > 0) {
             // Scale by the measured sample window (actualDurationNs), not the
             // requested durationMs: Go divides these bytes by the measured

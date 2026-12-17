@@ -71,6 +71,7 @@ var (
 	// max updates in aneUtilizationPercent) — atomics to avoid a data race.
 	maxANEBWSeenBits                       atomic.Uint64 // float64 bits; monotonic session max
 	aneBWModeLatched                       atomic.Bool
+	aneWattsSeen                           atomic.Bool // ANE power has read above zero this session
 	aneResidencyLatched                    atomic.Bool // M5-class: ANEActive (PMP residency) seen this session
 	aneUsageHistory                        = make([]float64, 100)
 	aneCluster0History, aneCluster1History = make([]float64, 100), make([]float64, 100)

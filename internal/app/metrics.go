@@ -206,6 +206,18 @@ const aneBWRefFloorGBs = 4.0
 // "ANE RD/WR" byte counters show traffic, it falls back to a bandwidth-based
 // activity estimate so ANE usage doesn't silently read 0 on newer OSes.
 func aneUtilizationPercent(m CPUMetrics) float64 {
+	// 0. Power, once this session has seen the engine draw any, which is
+	// when it is known that its power is reported here. Every other signal
+	// below says whether the engine is awake, not how hard it works: on an
+	// M5 Max the PMP floor residency read 100% for a workload drawing 1.5 W
+	// and for one drawing 0.6 W alike, and stayed at 100% for five seconds
+	// after a job that took 250 ms and 20 mJ.
+	if m.ANEW > 0 {
+		aneWattsSeen.Store(true)
+	}
+	if aneWattsSeen.Load() {
+		return min(100, m.ANEW/aneMaxPowerW*100)
+	}
 	// 0a. Exclave ANE (M5 / M5 Max): CurrentPowerState is pinned high by
 	// background macOS ML services, so the duty cycle is only meaningful as a
 	// binary powered/idle state. Collapse to 0/100 and — crucially — do NOT
@@ -314,6 +326,11 @@ func aneBWLabelMode(m CPUMetrics) bool {
 	// the 0/100 duty cycle, which would otherwise trip the (m.ANEActive > 0) term
 	// below and force a misleading "@ 0.00 GB/s" label every powered sample.
 	if m.ANEExclave || m.ANEPowered {
+		return false
+	}
+	// Where the engine's power is reported, an idle engine reads 0 W and
+	// that is what the label says, not a bandwidth.
+	if aneWattsSeen.Load() {
 		return false
 	}
 	return m.ANEW <= 0 && (m.ANEActive > 0 || m.ANEBW > 0 || aneBWModeLatched.Load())
