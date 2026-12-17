@@ -63,6 +63,14 @@ func pmpBinWeightedAverage(bins []float64, residency []int64, skipLowest bool) f
 		(*C.int64_t)(unsafe.Pointer(&residency[0])), C.int(len(bins)), C.bool(skipLowest)))
 }
 
+func pmpPowerBinCentreAverage(bins []float64, residency []int64) float64 {
+	if len(bins) == 0 {
+		return 0
+	}
+	return float64(C.powerBinCentreAverage((*C.double)(unsafe.Pointer(&bins[0])),
+		(*C.int64_t)(unsafe.Pointer(&residency[0])), C.int(len(bins))))
+}
+
 type pmpRecord struct {
 	grp, chn string
 	value    float64
