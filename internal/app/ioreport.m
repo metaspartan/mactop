@@ -3,6 +3,7 @@
 
 #include "smc.h"
 #include "pmp_names.h"
+#include "clpc_keys.h"
 #import <CoreFoundation/CoreFoundation.h>
 #import <CoreWLAN/CoreWLAN.h>
 #import <Foundation/Foundation.h>
@@ -1149,6 +1150,144 @@ static void calibrateDramBwFromPower(void) {
 }
 
 
+static int macOSMajorVersion(void) {
+  char version[32] = {0};
+  size_t size = sizeof(version) - 1;
+  if (sysctlbyname("kern.osproductversion", version, &size, NULL, 0) != 0)
+    return 0;
+  return atoi(version);
+}
+
+static CFNumberRef cfInt64(int64_t value) {
+  return CFNumberCreate(kCFAllocatorDefault, kCFNumberSInt64Type, &value);
+}
+
+// Descriptor of an AppleCLPC energy report, in the shape IOReport gives the
+// channels it enumerates itself. The driver does not enumerate these, so
+// they are built by hand; see clpc_keys.h.
+static CFDictionaryRef createCLPCEnergyChannel(uint64_t driverID,
+                                               uint64_t reportID,
+                                               const char *name) {
+  // IOReportTypes.h: simple integer format, power category, one element;
+  // unit: energy, nanojoules.
+  CFNumberRef idNum = cfInt64((int64_t)reportID);
+  CFNumberRef typeNum = cfInt64(1LL | (2LL << 16) | (1LL << 32));
+  CFNumberRef unitNum = cfInt64((3LL << 56) | (118LL << 32));
+  CFNumberRef driverNum = cfInt64((int64_t)driverID);
+  CFStringRef nameStr = CFStringCreateWithCString(kCFAllocatorDefault, name,
+                                                  kCFStringEncodingUTF8);
+  const void *legendValues[] = {idNum, typeNum, nameStr};
+  CFArrayRef legend = CFArrayCreate(kCFAllocatorDefault, legendValues, 3,
+                                    &kCFTypeArrayCallBacks);
+  CFRelease(nameStr);
+  CFMutableDictionaryRef info = CFDictionaryCreateMutable(
+      kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+      &kCFTypeDictionaryValueCallBacks);
+  CFDictionarySetValue(info, CFSTR("IOReportChannelUnit"), unitNum);
+  // Mutable: IOReport's getters cache derived fields in the descriptor.
+  CFMutableDictionaryRef channel = CFDictionaryCreateMutable(
+      kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks,
+      &kCFTypeDictionaryValueCallBacks);
+  CFDictionarySetValue(channel, CFSTR("DriverID"), driverNum);
+  CFDictionarySetValue(channel, CFSTR("DriverName"), CFSTR("AppleCLPC"));
+  CFDictionarySetValue(channel, CFSTR("IOReportGroupName"), CFSTR(CLPC_GROUP));
+  CFDictionarySetValue(channel, CFSTR("IOReportSubGroupName"),
+                       CFSTR("Energy Counters"));
+  CFDictionarySetValue(channel, CFSTR("IOReportChannelInfo"), info);
+  CFDictionarySetValue(channel, CFSTR("LegendChannel"), legend);
+  CFRelease(info);
+  CFRelease(legend);
+  CFRelease(idNum);
+  CFRelease(typeNum);
+  CFRelease(unitNum);
+  CFRelease(driverNum);
+  return channel;
+}
+
+// A copy of `channels` with the CLPC CPU and ANE energy reports of every
+// known AppleCLPC driver added; NULL when this machine has none. `bundleOut`, if
+// given, receives the bundle identifier of the last AppleCLPC driver seen,
+// known or not.
+static CFMutableDictionaryRef copyChannelsWithCLPC(CFDictionaryRef channels,
+                                                  char *bundleOut,
+                                                  size_t bundleOutSize) {
+  if (bundleOut && bundleOutSize > 0)
+    bundleOut[0] = '\0';
+  io_iterator_t iter = 0;
+  if (IOServiceGetMatchingServices(kIOMainPortDefault,
+                                   IOServiceMatching("AppleCLPC"),
+                                   &iter) != KERN_SUCCESS)
+    return NULL;
+  int osMajor = macOSMajorVersion();
+  CFMutableArrayRef added =
+      CFArrayCreateMutable(kCFAllocatorDefault, 0, &kCFTypeArrayCallBacks);
+  io_object_t entry;
+  while ((entry = IOIteratorNext(iter)) != 0) {
+    uint64_t driverID = 0;
+    kern_return_t kr = IORegistryEntryGetRegistryEntryID(entry, &driverID);
+    CFTypeRef bundleRef = IORegistryEntryCreateCFProperty(
+        entry, CFSTR("CFBundleIdentifier"), kCFAllocatorDefault, 0);
+    IOObjectRelease(entry);
+    char bundle[128] = {0};
+    if (bundleRef && CFGetTypeID(bundleRef) == CFStringGetTypeID())
+      CFStringGetCString((CFStringRef)bundleRef, bundle, sizeof(bundle),
+                         kCFStringEncodingUTF8);
+    if (bundleRef)
+      CFRelease(bundleRef);
+    if (bundleOut && bundle[0] != '\0')
+      snprintf(bundleOut, bundleOutSize, "%s", bundle);
+    if (kr != KERN_SUCCESS)
+      continue;
+    const struct {
+      ClpcCounter counter;
+      const char *name;
+    } reports[] = {{CLPC_COUNTER_CPU, CLPC_CPU_ENERGY_NAME},
+                   {CLPC_COUNTER_ANE, CLPC_ANE_ENERGY_NAME},
+                   {CLPC_COUNTER_CHIP, CLPC_CHIP_ENERGY_NAME},
+                   {CLPC_COUNTER_DCS, CLPC_DCS_ENERGY_NAME}};
+    for (size_t r = 0; r < sizeof(reports) / sizeof(reports[0]); r++) {
+      uint64_t reportID =
+          clpcEnergyReportID(bundle, osMajor, reports[r].counter);
+      if (reportID == 0)
+        continue;
+      CFDictionaryRef channel =
+          createCLPCEnergyChannel(driverID, reportID, reports[r].name);
+      CFArrayAppendValue(added, channel);
+      CFRelease(channel);
+    }
+  }
+  IOObjectRelease(iter);
+
+  CFMutableDictionaryRef result = NULL;
+  if (CFArrayGetCount(added) > 0) {
+    CFArrayRef existing = CFDictionaryGetValue(channels, CFSTR("IOReportChannels"));
+    CFMutableArrayRef all =
+        existing ? CFArrayCreateMutableCopy(kCFAllocatorDefault, 0, existing)
+                 : CFArrayCreateMutable(kCFAllocatorDefault, 0,
+                                        &kCFTypeArrayCallBacks);
+    CFArrayAppendArray(all, added, CFRangeMake(0, CFArrayGetCount(added)));
+    result = CFDictionaryCreateMutableCopy(kCFAllocatorDefault, 0, channels);
+    CFDictionarySetValue(result, CFSTR("IOReportChannels"), all);
+    CFRelease(all);
+  }
+  CFRelease(added);
+  return result;
+}
+
+// Watts of the CLPC energy report called `name` when `item` of a delta
+// sample is that report, else -1.
+static double clpcEnergyWatts(CFDictionaryRef item, const char *grp,
+                              const char *chn, const char *name,
+                              double durationMs) {
+  if (strcmp(grp, CLPC_GROUP) != 0 || strcmp(chn, name) != 0 ||
+      durationMs <= 0)
+    return -1;
+  int64_t nanojoules = IOReportSimpleGetIntegerValue(item, 0);
+  if (nanojoules < 0)
+    return -1;
+  return (double)nanojoules / 1e9 / (durationMs / 1000.0);
+}
+
 int initIOReport() {
   if (g_channels != NULL) {
     return 0;
@@ -1224,8 +1363,24 @@ int initIOReport() {
   }
 
   CFMutableDictionaryRef subsystem = NULL;
-  g_subscription =
-      IOReportCreateSubscription(NULL, g_channels, &subsystem, 0, NULL);
+  g_subscription = NULL;
+  // The CLPC energy reports are asked for by hand-built descriptors. If the
+  // OS ever refuses a subscription because of them, subscribe without them
+  // and CPU and ANE power come from the sources used before.
+  CFMutableDictionaryRef withClpc = copyChannelsWithCLPC(g_channels, NULL, 0);
+  if (withClpc != NULL) {
+    g_subscription =
+        IOReportCreateSubscription(NULL, withClpc, &subsystem, 0, NULL);
+    if (g_subscription != NULL) {
+      CFRelease(g_channels);
+      g_channels = withClpc;
+    } else {
+      CFRelease(withClpc);
+    }
+  }
+  if (g_subscription == NULL)
+    g_subscription =
+        IOReportCreateSubscription(NULL, g_channels, &subsystem, 0, NULL);
 
   if (g_subscription == NULL) {
     // Count channels for diagnostic info
@@ -1708,6 +1863,8 @@ typedef struct {
   double dramPower;
   double gpuSramPower;
   double systemPower;
+  double chipPower;
+  double dcsPower;
   int gpuFreqMHz;
   double gpuActive;
   double aneActive;
@@ -1905,9 +2062,25 @@ static void printLiveEnergyContributors(int durationMs) {
                                     CFDictionaryGetCount(energyChan), energyChan);
   CFRelease(energyChan);
 
+  // The AppleCLPC energy reports, where their IDs are known; see clpc_keys.h.
+  char clpcBundle[128] = {0};
+  bool clpcSubscribed = false;
   CFMutableDictionaryRef subsystem = NULL;
-  IOReportSubscriptionRef sub =
-      IOReportCreateSubscription(NULL, channels, &subsystem, 0, NULL);
+  IOReportSubscriptionRef sub = NULL;
+  CFMutableDictionaryRef withClpc =
+      copyChannelsWithCLPC(channels, clpcBundle, sizeof(clpcBundle));
+  if (withClpc != NULL) {
+    sub = IOReportCreateSubscription(NULL, withClpc, &subsystem, 0, NULL);
+    if (sub != NULL) {
+      CFRelease(channels);
+      channels = withClpc;
+      clpcSubscribed = true;
+    } else {
+      CFRelease(withClpc);
+    }
+  }
+  if (sub == NULL)
+    sub = IOReportCreateSubscription(NULL, channels, &subsystem, 0, NULL);
   // The subsystem out-param is caller-owned and unused — release immediately
   // so repeated --dump-debug runs don't leak it.
   if (subsystem != NULL) {
@@ -1953,21 +2126,32 @@ static void printLiveEnergyContributors(int durationMs) {
   double totalSeen = 0.0;
   int aneIdx = -1;
   double aneW = 0.0;
+  double clpcCpuW = -1;
+  double clpcAneW = -1;
 
   for (CFIndex i = 0; i < cnt; i++) {
     CFDictionaryRef ch = (CFDictionaryRef)CFArrayGetValueAtIndex(arr, i);
     if (!ch) continue;
 
     CFStringRef grp = IOReportChannelGetGroup(ch);
+    CFStringRef nameRef = IOReportChannelGetChannelName(ch);
+    char chn[128] = {0};
+    if (nameRef) CFStringGetCString(nameRef, chn, sizeof(chn), kCFStringEncodingUTF8);
+    if (grp && cfStringMatch(grp, CLPC_GROUP)) {
+      double w = clpcEnergyWatts(ch, CLPC_GROUP, chn, CLPC_CPU_ENERGY_NAME,
+                                 (double)durationMs);
+      if (w > clpcCpuW) clpcCpuW = w;
+      w = clpcEnergyWatts(ch, CLPC_GROUP, chn, CLPC_ANE_ENERGY_NAME,
+                          (double)durationMs);
+      if (w > clpcAneW) clpcAneW = w;
+      continue;
+    }
     if (!grp || !cfStringMatch(grp, "Energy Model")) continue;
 
-    CFStringRef nameRef = IOReportChannelGetChannelName(ch);
     CFStringRef unitRef = IOReportChannelGetUnitLabel(ch);
     int64_t val = IOReportSimpleGetIntegerValue(ch, 0);
 
-    char chn[128] = {0};
     char unit[32] = {0};
-    if (nameRef) CFStringGetCString(nameRef, chn, sizeof(chn), kCFStringEncodingUTF8);
     if (unitRef) CFStringGetCString(unitRef, unit, sizeof(unit), kCFStringEncodingUTF8);
 
     double w = energyToWatts(val, unitRef, (double)durationMs);
@@ -1990,6 +2174,15 @@ static void printLiveEnergyContributors(int durationMs) {
 
   printf("  -----------------------------------------------------------\n");
   printf("  Sum of printed contributors: %.4f W\n", totalSeen);
+  if (clpcSubscribed && clpcCpuW >= 0) {
+    printf("  CLPC energy reports (%s): CPU %.4f W, ANE %.4f W\n", clpcBundle,
+           clpcCpuW, clpcAneW < 0 ? 0.0 : clpcAneW);
+  } else if (clpcSubscribed) {
+    printf("  CLPC energy reports (%s): subscribed, no sample\n", clpcBundle);
+  } else {
+    printf("  CLPC energy reports: none known for driver '%s' on macOS %d\n",
+           clpcBundle, macOSMajorVersion());
+  }
   if (aneIdx >= 0) {
     printf("  *** ANE channel contribution in this window: %.4f W ***\n", aneW);
   } else {
@@ -3375,6 +3568,11 @@ PowerMetrics samplePowerMetrics(int durationMs) {
   int64_t amcAneWriteBytes = 0;
   double cpuTotalEnergyW = 0;
   double cpuTypedEnergyW = 0;
+  // AppleCLPC "CPU Energy" and "ANE" reports, see clpc_keys.h
+  double clpcCpuW = 0;
+  double clpcAneW = 0;
+  double clpcChipW = 0;
+  double clpcDcsW = 0;
   // Per-block vs aggregate buckets for GPU/ANE/DRAM energy (mirrors the CPU
   // naming-generation buckets): if an OS ever exposes a legacy per-block
   // channel set AND a newer aggregate alias simultaneously, summing both
@@ -3418,6 +3616,27 @@ PowerMetrics samplePowerMetrics(int durationMs) {
     char chn[256] = {0};
     CFStringGetCString(groupRef, grp, sizeof(grp), kCFStringEncodingUTF8);
     CFStringGetCString(channelRef, chn, sizeof(chn), kCFStringEncodingUTF8);
+
+    if (strcmp(grp, CLPC_GROUP) == 0) {
+      // max, not sum: a re-merge of the channel set can list a report twice.
+      double w = clpcEnergyWatts(item, grp, chn, CLPC_CPU_ENERGY_NAME,
+                                 sampleDurationMs);
+      if (w > clpcCpuW)
+        clpcCpuW = w;
+      w = clpcEnergyWatts(item, grp, chn, CLPC_ANE_ENERGY_NAME,
+                          sampleDurationMs);
+      if (w > clpcAneW)
+        clpcAneW = w;
+      w = clpcEnergyWatts(item, grp, chn, CLPC_CHIP_ENERGY_NAME,
+                          sampleDurationMs);
+      if (w > clpcChipW)
+        clpcChipW = w;
+      w = clpcEnergyWatts(item, grp, chn, CLPC_DCS_ENERGY_NAME,
+                          sampleDurationMs);
+      if (w > clpcDcsW)
+        clpcDcsW = w;
+      continue;
+    }
 
     if (strcmp(grp, "Energy Model") == 0 ||
         strcmp(grp, "Energy Counters") == 0) {
@@ -3888,12 +4107,33 @@ PowerMetrics samplePowerMetrics(int durationMs) {
     g_energyModelCpuGated = true;
   if (g_energyModelCpuGated)
     metrics.cpuPower = pmpCpuW;
+  // The CLPC counter is the energy the driver itself accounts to the CPU,
+  // the figure powermetrics prints, so it wins over both sources above: the
+  // gated Energy Model counters and the PMP histograms, which only say which
+  // 2 W bin each cluster was in. It reads 0 only when the report is not
+  // served, never for a CPU that is running this code.
+  if (clpcCpuW > 0 && clpcCpuW < kMaxPlausiblePowerWatts)
+    metrics.cpuPower = clpcCpuW;
   // GPU: "GPU Energy" is the canonical channel; the bare "GPU" alias is used
   // only when the canonical one produced nothing.
   metrics.gpuPower += (gpuEnergyNamedW > 0) ? gpuEnergyNamedW : gpuEnergyAliasW;
   // ANE/DRAM: per-block counters (summed across dies) are canonical; the
   // aggregate "... Energy" aliases apply only when no block produced data.
   metrics.anePower += (aneBlockEnergyW > 0) ? aneBlockEnergyW : aneNamedEnergyW;
+  // The Energy Model ANE counters are gated on macOS 27 the same way and
+  // have no histogram to fall back to, so there ANE power read 0 whatever
+  // the engine did. The CLPC counter is 0 while the engine is idle, which is
+  // also what the line above then gives.
+  if (clpcAneW > 0 && clpcAneW < kMaxPlausiblePowerWatts)
+    metrics.anePower = clpcAneW;
+  // The whole chip, by the driver's own account: the blocks above and those
+  // that have no counter of their own. 0 where the report is not known.
+  if (clpcChipW > 0 && clpcChipW < kMaxPlausiblePowerWatts)
+    metrics.chipPower = clpcChipW;
+  // The memory controller. Kept apart from dramPower, which is the memory
+  // itself and has sources of its own.
+  if (clpcDcsW > 0 && clpcDcsW < kMaxPlausiblePowerWatts)
+    metrics.dcsPower = clpcDcsW;
   metrics.dramPower += (dramBlockEnergyW > 0) ? dramBlockEnergyW : dramNamedEnergyW;
   // Same gating as the CPU counters above: latch the SMC DRAM keys on the
   // first sample where the Energy Model reads 0 but SMC shows DRAM power.
@@ -4085,9 +4325,10 @@ PowerMetrics samplePowerMetrics(int durationMs) {
     metrics.dramWriteBytes = amcRequestWriteBytes;
   }
 
-  // ANE power is taken strictly from the Energy Model "ANE" channel (if present
-  // and non-zero). On macOS 27 / M5 it reads 0 for on-device inference; no
-  // synthetic or invented power is reported — only actual IOReport numbers.
+  // ANE power is taken from the AppleCLPC "ANE" energy report where it is
+  // known (see clpc_keys.h), else from the Energy Model "ANE" channel, which
+  // on macOS 27 / M5 reads 0 for on-device inference; no synthetic or
+  // invented power is reported — only actual IOReport numbers.
   // ANE utilization %% comes from the PMP ANE-AF-BW / ANE-DCS-BW floor
   // residencies parsed above (sawAnePmpActivity tracks positive evidence).
 
