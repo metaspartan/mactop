@@ -320,7 +320,7 @@ static const CGFloat kPanelColGap = 14;
 static const CGFloat kPanelRowH = 20;
 static const CGFloat kPanelSectionGap = 10;
 static const CGFloat kPanelHeaderH = 24;
-static const CGFloat kPanelActionH = 26;
+static const CGFloat kPanelActionH = 30;
 static const CGFloat kPanelMinContentW = 780;
 static const CGFloat kPanelRowInset = 8;
 static const CGFloat kPanelSparkPadY = 6;
@@ -842,19 +842,47 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 
 // ---- Settings Window Controller ----
 
+@interface MactopSettingsCardView : NSView
+@end
+@implementation MactopSettingsCardView
+- (BOOL)isFlipped {
+  return YES;
+}
+- (void)drawRect:(NSRect)dirtyRect {
+  BOOL dark = NO;
+  if (@available(macOS 10.14, *)) {
+    NSAppearanceName match = [self.effectiveAppearance
+        bestMatchFromAppearancesWithNames:@[
+          NSAppearanceNameAqua, NSAppearanceNameDarkAqua
+        ]];
+    dark = [match isEqualToString:NSAppearanceNameDarkAqua];
+  }
+  NSRect r = NSInsetRect(self.bounds, 0.5, 0.5);
+  NSBezierPath *path =
+      [NSBezierPath bezierPathWithRoundedRect:r xRadius:12 yRadius:12];
+  [[NSColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.055 : 0.035] set];
+  [path fill];
+  [[NSColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.11 : 0.08] set];
+  [path setLineWidth:1.0];
+  [path stroke];
+}
+@end
+
 @interface SettingsWindowController : NSWindowController <NSWindowDelegate>
-@property(strong) NSButton *cpuCheck;
-@property(strong) NSButton *gpuCheck;
-@property(strong) NSButton *aneCheck;
-@property(strong) NSButton *memCheck;
-@property(strong) NSButton *powerCheck;
-@property(strong) NSButton *percentCheck;
-@property(strong) NSButton *effectiveCheck;
-@property(strong) NSButton *gpuAreaCheck;
-@property(strong) NSButton *coresCheck;
-@property(strong) NSButton *tempFansCheck;
-@property(strong) NSButton *systemColorsCheck;
-@property(strong) NSButton *colorGraphsCheck;
+@property(strong) NSSwitch *cpuCheck;
+@property(strong) NSSwitch *gpuCheck;
+@property(strong) NSSwitch *aneCheck;
+@property(strong) NSSwitch *memCheck;
+@property(strong) NSSwitch *powerCheck;
+@property(strong) NSSwitch *percentCheck;
+@property(strong) NSSwitch *effectiveCheck;
+@property(strong) NSSwitch *gpuAreaCheck;
+@property(strong) NSSwitch *coresCheck;
+@property(strong) NSSwitch *tempFansCheck;
+@property(strong) NSSwitch *systemColorsCheck;
+@property(strong) NSSwitch *colorGraphsCheck;
+@property(strong) NSTextField *coresLabel;
+@property(strong) NSTextField *gpuAreaLabel;
 @property(strong) NSSlider *spacingSlider;
 @property(strong) NSTextField *spacingLabel;
 @property(strong) NSSlider *fontSizeSlider;
@@ -873,12 +901,8 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 
 @implementation SettingsWindowController
 
-// Two columns (what to show | size and spacing) over a full-width color
-// row. Controls are placed top-down in a flipped view and the window is then
-// sized to what was laid out, so adding a control does not mean re-deriving
-// the window height.
 - (instancetype)init {
-  NSRect frame = NSMakeRect(0, 0, 584, 400);
+  NSRect frame = NSMakeRect(0, 0, 660, 500);
   NSWindow *window = [[NSWindow alloc]
       initWithContentRect:frame
                 styleMask:NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
@@ -887,16 +911,15 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
                   backing:NSBackingStoreBuffered
                     defer:NO];
   window.title = localize(@"Menu_SettingsTitle");
-  // The window itself is clear and only the effect view paints, so the
-  // content has to reach under the title bar or the title floats on whatever
-  // is behind the window.
   window.titlebarAppearsTransparent = YES;
+  if (@available(macOS 11.0, *)) {
+    window.toolbarStyle = NSWindowToolbarStyleUnified;
+  }
 
-  // "Liquid Glass" effect
   NSVisualEffectView *effectView =
       [[NSVisualEffectView alloc] initWithFrame:frame];
   effectView.blendingMode = NSVisualEffectBlendingModeBehindWindow;
-  effectView.material = NSVisualEffectMaterialHUDWindow;
+  effectView.material = NSVisualEffectMaterialUnderWindowBackground;
   effectView.state = NSVisualEffectStateActive;
   window.contentView = effectView;
   window.opaque = NO;
@@ -926,246 +949,453 @@ static NSString *settingsHeaderTitle(NSString *key) {
                                                     whitespaceCharacterSet]];
 }
 
-- (void)addHeader:(NSString *)key
-               to:(NSView *)view
-              atX:(CGFloat)x
-                y:(CGFloat)y
-            width:(CGFloat)width {
+static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
+  if (@available(macOS 11.0, *)) {
+    NSImage *img = [NSImage imageWithSystemSymbolName:name
+                             accessibilityDescription:nil];
+    if (!img)
+      return nil;
+    NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration
+        configurationWithPointSize:pt
+                            weight:NSFontWeightMedium];
+    img = [img imageWithSymbolConfiguration:cfg];
+    if (tint) {
+      if (@available(macOS 12.0, *)) {
+        img = [img imageWithSymbolConfiguration:
+                       [NSImageSymbolConfiguration
+                           configurationWithHierarchicalColor:tint]];
+      }
+    }
+    return img;
+  }
+  return nil;
+}
+
+- (void)addSectionHeader:(NSString *)key
+                  symbol:(NSString *)symbolName
+                      to:(NSView *)view
+                     atX:(CGFloat)x
+                       y:(CGFloat)y
+                   width:(CGFloat)width {
+  CGFloat tx = x;
+  NSImage *sym =
+      settingsSymbol(symbolName, 12.5, [NSColor secondaryLabelColor]);
+  if (sym) {
+    NSImageView *iv =
+        [[NSImageView alloc] initWithFrame:NSMakeRect(x, y + 1, 16, 16)];
+    iv.image = sym;
+    iv.imageScaling = NSImageScaleProportionallyDown;
+    [view addSubview:iv];
+    tx += 20;
+  }
   NSTextField *header = [NSTextField labelWithString:settingsHeaderTitle(key)];
-  header.font = [NSFont boldSystemFontOfSize:13];
+  header.font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
   header.textColor = [NSColor secondaryLabelColor];
-  header.frame = NSMakeRect(x, y, width, 18);
+  header.frame = NSMakeRect(tx, y, width - (tx - x), 18);
   [view addSubview:header];
 }
 
-- (NSButton *)addCheckbox:(NSString *)key
-                       to:(NSView *)view
-                      atX:(CGFloat)x
-                        y:(CGFloat)y
-                    width:(CGFloat)width {
-  NSButton *check = [NSButton checkboxWithTitle:localize(key)
-                                         target:self
-                                         action:@selector(toggleChanged:)];
-  check.frame = NSMakeRect(x, y, width, 20);
-  check.lineBreakMode = NSLineBreakByTruncatingTail;
-  [view addSubview:check];
-  return check;
+- (void)addCardDividerTo:(NSView *)card atY:(CGFloat)y width:(CGFloat)width {
+  NSBox *div =
+      [[NSBox alloc] initWithFrame:NSMakeRect(14, y, width - 28, 1)];
+  div.boxType = NSBoxSeparator;
+  div.alphaValue = 0.65;
+  [card addSubview:div];
 }
 
-// A slider row is its label on one line and the slider with its value on the
-// next: translated labels vary too much in length to share a line with it.
-- (NSSlider *)addSlider:(NSString *)key
-                     to:(NSView *)view
-                    atX:(CGFloat)x
-                      y:(CGFloat)y
-                  width:(CGFloat)width
-                    min:(double)min
-                    max:(double)max
-             valueLabel:(NSTextField *__strong *)valueLabel {
-  NSTextField *label = [NSTextField labelWithString:localize(key)];
-  label.frame = NSMakeRect(x, y, width, 18);
-  label.lineBreakMode = NSLineBreakByTruncatingTail;
-  [view addSubview:label];
+- (NSSwitch *)addSwitchRow:(NSString *)key
+                    symbol:(NSString *)symbolName
+                    indent:(CGFloat)indent
+                        to:(NSView *)card
+                       atY:(CGFloat)y
+                     width:(CGFloat)width
+                  outLabel:(NSTextField *__strong *)outLabel {
+  CGFloat padX = 14 + indent;
+  CGFloat tx = padX;
+  NSImage *sym = settingsSymbol(symbolName, 13, [NSColor secondaryLabelColor]);
+  if (sym) {
+    NSImageView *iv =
+        [[NSImageView alloc] initWithFrame:NSMakeRect(padX, y + 7, 16, 16)];
+    iv.image = sym;
+    iv.imageScaling = NSImageScaleProportionallyDown;
+    [card addSubview:iv];
+    tx += 22;
+  }
 
-  CGFloat valueW = 34;
-  NSSlider *slider = [[NSSlider alloc]
-      initWithFrame:NSMakeRect(x, y + 20, width - valueW - 8, 20)];
-  slider.minValue = min;
-  slider.maxValue = max;
-  slider.target = self;
-  slider.action = @selector(sliderChanged:);
-  [view addSubview:slider];
+  NSSwitch *sw = [[NSSwitch alloc] initWithFrame:NSMakeRect(0, 0, 38, 22)];
+  sw.controlSize = NSControlSizeMini;
+  NSSize ss = sw.intrinsicContentSize;
+  if (ss.width <= 0 || ss.height <= 0) {
+    [sw sizeToFit];
+    ss = sw.frame.size;
+  }
+  sw.frame = NSMakeRect(width - 14 - ss.width, y + (30 - ss.height) / 2.0,
+                        ss.width, ss.height);
+  sw.target = self;
+  sw.action = @selector(toggleChanged:);
+  [card addSubview:sw];
+
+  NSTextField *label = [NSTextField labelWithString:localize(key)];
+  label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightRegular];
+  label.textColor = [NSColor labelColor];
+  label.lineBreakMode = NSLineBreakByTruncatingTail;
+  label.frame = NSMakeRect(tx, y + 6, sw.frame.origin.x - tx - 10, 18);
+  [card addSubview:label];
+  if (outLabel)
+    *outLabel = label;
+  return sw;
+}
+
+- (NSSlider *)addSliderRow:(NSString *)key
+                        to:(NSView *)card
+                       atY:(CGFloat)y
+                     width:(CGFloat)width
+                       min:(double)min
+                       max:(double)max
+                valueLabel:(NSTextField *__strong *)valueLabel {
+  CGFloat padX = 14;
+  CGFloat innerW = width - 2 * padX;
+  CGFloat badgeW = 54;
+
+  NSTextField *label = [NSTextField labelWithString:settingsHeaderTitle(key)];
+  label.font = [NSFont systemFontOfSize:13 weight:NSFontWeightRegular];
+  label.textColor = [NSColor labelColor];
+  label.lineBreakMode = NSLineBreakByTruncatingTail;
+  label.frame = NSMakeRect(padX, y + 12, innerW - badgeW - 8, 18);
+  [card addSubview:label];
 
   NSTextField *value = [NSTextField labelWithString:@""];
-  value.font = [NSFont monospacedDigitSystemFontOfSize:13
-                                                weight:NSFontWeightRegular];
+  value.font = [NSFont monospacedDigitSystemFontOfSize:12
+                                                weight:NSFontWeightMedium];
+  value.textColor = [NSColor secondaryLabelColor];
   value.alignment = NSTextAlignmentRight;
-  value.frame = NSMakeRect(x + width - valueW, y + 21, valueW, 18);
-  [view addSubview:value];
+  value.frame = NSMakeRect(width - padX - badgeW, y + 12, badgeW, 18);
+  [card addSubview:value];
   *valueLabel = value;
+
+  NSSlider *slider =
+      [[NSSlider alloc] initWithFrame:NSMakeRect(padX, y + 36, innerW, 20)];
+  slider.minValue = min;
+  slider.maxValue = max;
+  slider.controlSize = NSControlSizeSmall;
+  slider.target = self;
+  slider.action = @selector(sliderChanged:);
+  [card addSubview:slider];
   return slider;
 }
 
-- (NSColorWell *)addColorWell:(NSString *)key
-                           to:(NSView *)view
-                          atX:(CGFloat *)x
-                            y:(CGFloat)y {
-  NSString *title =
-      [NSString stringWithFormat:@"%@:", settingsHeaderTitle(key)];
-  NSTextField *label = [NSTextField labelWithString:title];
-  [label sizeToFit];
-  label.frame = NSMakeRect(*x, y + 4, label.frame.size.width, 18);
-  [view addSubview:label];
+- (NSColorWell *)addColorChip:(NSString *)key
+                           to:(NSView *)card
+                          atX:(CGFloat)x
+                            y:(CGFloat)y
+                        width:(CGFloat)chipW {
+  NSColorWell *well =
+      [[NSColorWell alloc] initWithFrame:NSMakeRect(x + (chipW - 38) / 2.0, y,
+                                                    38, 24)];
+  if (@available(macOS 13.0, *)) {
+    well.colorWellStyle = NSColorWellStyleMinimal;
+  }
+  well.target = self;
+  well.action = @selector(colorChanged:);
+  [card addSubview:well];
+
+  NSTextField *label =
+      [NSTextField labelWithString:settingsHeaderTitle(key)];
+  label.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+  label.alignment = NSTextAlignmentCenter;
+  label.lineBreakMode = NSLineBreakByTruncatingTail;
+  label.frame = NSMakeRect(x, y + 27, chipW, 16);
+  [card addSubview:label];
   if (!_colorLabels)
     _colorLabels = [NSMutableArray array];
   [_colorLabels addObject:label];
-  *x += label.frame.size.width + 6;
-
-  NSColorWell *well =
-      [[NSColorWell alloc] initWithFrame:NSMakeRect(*x, y, 44, 24)];
-  well.target = self;
-  well.action = @selector(colorChanged:);
-  [view addSubview:well];
-  *x += 44 + 18;
   return well;
 }
 
 - (NSSize)buildUI:(NSView *)view {
-  const CGFloat margin = 20, columnGap = 28, rowStep = 24;
-  const CGFloat leftW = 268, rightW = 248, indent = 20;
-  const CGFloat leftX = margin, rightX = margin + leftW + columnGap;
+  const CGFloat margin = 20, colGap = 16;
+  const CGFloat leftW = 316, rightW = 292;
+  const CGFloat leftX = margin, rightX = margin + leftW + colGap;
   const CGFloat totalW = rightX + rightW + margin;
+  const CGFloat rowH = 30;
+  const CGFloat sliderRowH = 75;
 
-  // --- Left column: what the status item shows ---
-  CGFloat y = margin;
-  [self addHeader:@"Menu_SectionItems" to:view atX:leftX y:y width:leftW];
-  y += 26;
-  _cpuCheck = [self addCheckbox:@"Menu_ShowCPUBar"
-                             to:view
-                            atX:leftX
-                              y:y
-                          width:leftW];
-  y += rowStep;
-  _coresCheck = [self addCheckbox:@"Menu_ShowCPUCores"
-                               to:view
-                              atX:leftX + indent
-                                y:y
-                            width:leftW - indent];
-  y += rowStep;
-  _gpuCheck = [self addCheckbox:@"Menu_ShowGPUBar"
-                             to:view
-                            atX:leftX
-                              y:y
-                          width:leftW];
-  y += rowStep;
-  _aneCheck = [self addCheckbox:@"Menu_ShowANEBar"
-                             to:view
-                            atX:leftX
-                              y:y
-                          width:leftW];
-  y += rowStep;
-  _memCheck = [self addCheckbox:@"Menu_ShowMemoryBar"
-                             to:view
-                            atX:leftX
-                              y:y
-                          width:leftW];
-  y += rowStep;
-  _tempFansCheck = [self addCheckbox:@"Menu_ShowTempFans"
-                                  to:view
-                                 atX:leftX
-                                   y:y
-                               width:leftW];
-  y += rowStep;
-  _powerCheck = [self addCheckbox:@"Menu_ShowWattageInMenuBar"
-                               to:view
-                              atX:leftX
-                                y:y
-                            width:leftW];
-  y += rowStep + 10;
-  _percentCheck = [self addCheckbox:@"Menu_ShowPercentages"
-                                 to:view
-                                atX:leftX
-                                  y:y
-                              width:leftW];
-  y += rowStep;
-  _effectiveCheck = [self addCheckbox:@"Menu_ShowEffectiveUsage"
-                                   to:view
-                                  atX:leftX
-                                    y:y
-                                width:leftW];
+  CGFloat y = 14;
+  [self addSectionHeader:@"Menu_SectionItems"
+                  symbol:@"menubar.rectangle"
+                      to:view
+                     atX:leftX + 4
+                       y:y
+                   width:leftW];
+  [self addSectionHeader:@"Menu_SectionSize"
+                  symbol:@"slider.horizontal.3"
+                      to:view
+                     atX:rightX + 4
+                       y:y
+                   width:rightW];
+  y += 22;
+
+  CGFloat leftCardH = 10 * rowH + 12;
+  MactopSettingsCardView *leftCard = [[MactopSettingsCardView alloc]
+      initWithFrame:NSMakeRect(leftX, y, leftW, leftCardH)];
+  [view addSubview:leftCard];
+
+  CGFloat cy = 6;
+  NSTextField *tmpLbl = nil;
+  _cpuCheck = [self addSwitchRow:@"Menu_ShowCPUBar"
+                          symbol:@"cpu"
+                          indent:0
+                              to:leftCard
+                             atY:cy
+                           width:leftW
+                        outLabel:NULL];
+  cy += rowH;
+  [self addCardDividerTo:leftCard atY:cy width:leftW];
+  _coresCheck = [self addSwitchRow:@"Menu_ShowCPUCores"
+                            symbol:@"square.grid.3x3"
+                            indent:14
+                                to:leftCard
+                               atY:cy
+                             width:leftW
+                          outLabel:&tmpLbl];
+  _coresLabel = tmpLbl;
+  cy += rowH;
+  [self addCardDividerTo:leftCard atY:cy width:leftW];
+  _gpuCheck = [self addSwitchRow:@"Menu_ShowGPUBar"
+                          symbol:@"cube"
+                          indent:0
+                              to:leftCard
+                             atY:cy
+                           width:leftW
+                        outLabel:NULL];
+  cy += rowH;
+  [self addCardDividerTo:leftCard atY:cy width:leftW];
+  _aneCheck = [self addSwitchRow:@"Menu_ShowANEBar"
+                          symbol:@"brain"
+                          indent:0
+                              to:leftCard
+                             atY:cy
+                           width:leftW
+                        outLabel:NULL];
+  cy += rowH;
+  [self addCardDividerTo:leftCard atY:cy width:leftW];
+  _memCheck = [self addSwitchRow:@"Menu_ShowMemoryBar"
+                          symbol:@"memorychip"
+                          indent:0
+                              to:leftCard
+                             atY:cy
+                           width:leftW
+                        outLabel:NULL];
+  cy += rowH;
+  [self addCardDividerTo:leftCard atY:cy width:leftW];
+  _tempFansCheck = [self addSwitchRow:@"Menu_ShowTempFans"
+                               symbol:@"thermometer.medium"
+                               indent:0
+                                   to:leftCard
+                                  atY:cy
+                                width:leftW
+                             outLabel:NULL];
+  cy += rowH;
+  [self addCardDividerTo:leftCard atY:cy width:leftW];
+  _powerCheck = [self addSwitchRow:@"Menu_ShowWattageInMenuBar"
+                            symbol:@"bolt.fill"
+                            indent:0
+                                to:leftCard
+                               atY:cy
+                             width:leftW
+                          outLabel:NULL];
+  cy += rowH;
+  [self addCardDividerTo:leftCard atY:cy width:leftW];
+  _percentCheck = [self addSwitchRow:@"Menu_ShowPercentages"
+                              symbol:@"percent"
+                              indent:0
+                                  to:leftCard
+                                 atY:cy
+                               width:leftW
+                            outLabel:NULL];
+  cy += rowH;
+  [self addCardDividerTo:leftCard atY:cy width:leftW];
+  _effectiveCheck = [self addSwitchRow:@"Menu_ShowEffectiveUsage"
+                                symbol:@"gauge.with.dots.needle.67percent"
+                                indent:0
+                                    to:leftCard
+                                   atY:cy
+                                 width:leftW
+                              outLabel:NULL];
   _effectiveCheck.toolTip = localize(@"Menu_EffectiveUsageHint");
-  y += rowStep;
-  _gpuAreaCheck = [self addCheckbox:@"Menu_GPUArea"
-                                 to:view
-                                atX:leftX + indent
-                                  y:y
-                              width:leftW - indent];
+  cy += rowH;
+  [self addCardDividerTo:leftCard atY:cy width:leftW];
+  _gpuAreaCheck = [self addSwitchRow:@"Menu_GPUArea"
+                              symbol:@"chart.bar.xaxis"
+                              indent:14
+                                  to:leftCard
+                                 atY:cy
+                               width:leftW
+                            outLabel:&tmpLbl];
+  _gpuAreaLabel = tmpLbl;
   _gpuAreaCheck.toolTip = localize(@"Menu_GPUAreaHint");
-  y += rowStep;
-  CGFloat leftBottom = y;
 
-  // --- Right column: size and spacing ---
-  const CGFloat sliderStep = 46;
-  y = margin;
-  [self addHeader:@"Menu_SectionSize" to:view atX:rightX y:y width:rightW];
-  y += 26;
+  CGFloat rightCardH = 4 * sliderRowH + 12;
+  MactopSettingsCardView *rightCard = [[MactopSettingsCardView alloc]
+      initWithFrame:NSMakeRect(rightX, y, rightW, rightCardH)];
+  [view addSubview:rightCard];
+
+  CGFloat ry = 6;
   NSTextField *value = nil;
-  _spacingSlider = [self addSlider:@"Menu_ItemSpacing"
-                                to:view
-                               atX:rightX
-                                 y:y
-                             width:rightW
-                               min:0
-                               max:24
-                        valueLabel:&value];
+  _spacingSlider = [self addSliderRow:@"Menu_ItemSpacing"
+                                   to:rightCard
+                                  atY:ry
+                                width:rightW
+                                  min:0
+                                  max:24
+                           valueLabel:&value];
   _spacingLabel = value;
-  y += sliderStep;
-  _fontSizeSlider = [self addSlider:@"Menu_BarFontSize"
-                                 to:view
-                                atX:rightX
-                                  y:y
-                              width:rightW
-                                min:8
-                                max:16
-                         valueLabel:&value];
+  ry += sliderRowH;
+  [self addCardDividerTo:rightCard atY:ry width:rightW];
+  _fontSizeSlider = [self addSliderRow:@"Menu_BarFontSize"
+                                    to:rightCard
+                                   atY:ry
+                                 width:rightW
+                                   min:8
+                                   max:16
+                            valueLabel:&value];
   _fontSizeLabel = value;
-  y += sliderStep;
-  _powerFontSlider = [self addSlider:@"Menu_WattageFontSize"
-                                  to:view
-                                 atX:rightX
-                                   y:y
-                               width:rightW
-                                 min:8
-                                 max:16
-                          valueLabel:&value];
+  ry += sliderRowH;
+  [self addCardDividerTo:rightCard atY:ry width:rightW];
+  _powerFontSlider = [self addSliderRow:@"Menu_WattageFontSize"
+                                     to:rightCard
+                                    atY:ry
+                                  width:rightW
+                                    min:8
+                                    max:16
+                             valueLabel:&value];
   _powerFontLabel = value;
-  y += sliderStep;
-  _historySlider = [self addSlider:@"Menu_HistoryMinutes"
-                                to:view
-                               atX:rightX
-                                 y:y
-                             width:rightW
-                               min:1
-                               max:30
-                        valueLabel:&value];
+  ry += sliderRowH;
+  [self addCardDividerTo:rightCard atY:ry width:rightW];
+  _historySlider = [self addSliderRow:@"Menu_HistoryMinutes"
+                                   to:rightCard
+                                  atY:ry
+                                width:rightW
+                                  min:1
+                                  max:30
+                           valueLabel:&value];
   _historyLabel = value;
-  y += sliderStep;
-  CGFloat rightBottom = y;
 
-  // --- Colors: full width ---
-  y = MAX(leftBottom, rightBottom) + 6;
-  NSBox *separator =
-      [[NSBox alloc] initWithFrame:NSMakeRect(margin, y, totalW - 2 * margin, 1)];
-  separator.boxType = NSBoxSeparator;
-  [view addSubview:separator];
-  y += 14;
-  [self addHeader:@"Menu_Colors"
-               to:view
-              atX:leftX
-                y:y
-            width:totalW - 2 * margin];
-  y += 26;
-  _systemColorsCheck = [self addCheckbox:@"Menu_UseSystemColors"
-                                      to:view
-                                     atX:leftX
-                                       y:y
-                                   width:leftW];
-  _colorGraphsCheck = [self addCheckbox:@"Menu_ColorGraphs"
-                                     to:view
-                                    atX:rightX
-                                      y:y
-                                  width:rightW];
-  y += rowStep + 6;
-  CGFloat wellX = leftX;
-  _cpuColorWell = [self addColorWell:@"Menu_CPU" to:view atX:&wellX y:y];
-  _gpuColorWell = [self addColorWell:@"Menu_GPU" to:view atX:&wellX y:y];
-  _aneColorWell = [self addColorWell:@"Overlay_ANE" to:view atX:&wellX y:y];
-  _memColorWell = [self addColorWell:@"Menu_RAM" to:view atX:&wellX y:y];
-  _labelColorWell =
-      [self addColorWell:@"Menu_LabelText" to:view atX:&wellX y:y];
-  y += 24 + margin;
+  CGFloat colorY = y + MAX(leftCardH, rightCardH) + 16;
+  [self addSectionHeader:@"Menu_Colors"
+                  symbol:@"paintpalette"
+                      to:view
+                     atX:leftX + 4
+                       y:colorY
+                   width:totalW - 2 * margin];
+  colorY += 22;
 
-  return NSMakeSize(MAX(totalW, wellX - 18 + margin), y);
+  CGFloat colorCardW = totalW - 2 * margin;
+  CGFloat colorCardH = rowH * 2 + 58 + 12;
+  MactopSettingsCardView *colorCard = [[MactopSettingsCardView alloc]
+      initWithFrame:NSMakeRect(leftX, colorY, colorCardW, colorCardH)];
+  [view addSubview:colorCard];
+
+  CGFloat ccy = 6;
+  _systemColorsCheck = [self addSwitchRow:@"Menu_UseSystemColors"
+                                   symbol:@"circle.lefthalf.filled"
+                                   indent:0
+                                       to:colorCard
+                                      atY:ccy
+                                    width:colorCardW
+                                 outLabel:NULL];
+  ccy += rowH;
+  [self addCardDividerTo:colorCard atY:ccy width:colorCardW];
+  _colorGraphsCheck = [self addSwitchRow:@"Menu_ColorGraphs"
+                                  symbol:@"waveform.path.ecg"
+                                  indent:0
+                                      to:colorCard
+                                     atY:ccy
+                                   width:colorCardW
+                                outLabel:NULL];
+  ccy += rowH;
+  [self addCardDividerTo:colorCard atY:ccy width:colorCardW];
+  ccy += 10;
+
+  CGFloat chipW = floor((colorCardW - 28) / 5.0);
+  CGFloat chipX = 14;
+  _cpuColorWell =
+      [self addColorChip:@"Menu_CPU" to:colorCard atX:chipX y:ccy width:chipW];
+  chipX += chipW;
+  _gpuColorWell =
+      [self addColorChip:@"Menu_GPU" to:colorCard atX:chipX y:ccy width:chipW];
+  chipX += chipW;
+  _aneColorWell = [self addColorChip:@"Overlay_ANE"
+                                  to:colorCard
+                                 atX:chipX
+                                   y:ccy
+                               width:chipW];
+  chipX += chipW;
+  _memColorWell =
+      [self addColorChip:@"Menu_RAM" to:colorCard atX:chipX y:ccy width:chipW];
+  chipX += chipW;
+  _labelColorWell = [self addColorChip:@"Menu_LabelText"
+                                    to:colorCard
+                                   atX:chipX
+                                     y:ccy
+                                 width:chipW];
+
+  CGFloat footerY = colorY + colorCardH + 16;
+  NSButton *resetBtn = [NSButton buttonWithTitle:@"Reset Defaults"
+                                          target:self
+                                          action:@selector(resetDefaults:)];
+  resetBtn.bezelStyle = NSBezelStylePush;
+  resetBtn.controlSize = NSControlSizeRegular;
+  [resetBtn sizeToFit];
+  resetBtn.frame = NSMakeRect(margin, footerY,
+                              MAX(116, resetBtn.frame.size.width + 12), 28);
+  [view addSubview:resetBtn];
+
+  NSButton *doneBtn = [NSButton buttonWithTitle:localize(@"Overlay_Done")
+                                         target:self
+                                         action:@selector(closeSettings:)];
+  doneBtn.bezelStyle = NSBezelStylePush;
+  doneBtn.keyEquivalent = @"\r";
+  if (@available(macOS 11.0, *)) {
+    doneBtn.hasDestructiveAction = NO;
+  }
+  [doneBtn sizeToFit];
+  CGFloat doneW = MAX(84, doneBtn.frame.size.width + 24);
+  doneBtn.frame = NSMakeRect(totalW - margin - doneW, footerY, doneW, 28);
+  [view addSubview:doneBtn];
+
+  return NSMakeSize(totalW, footerY + 28 + 18);
+}
+
+- (void)closeSettings:(id)sender {
+  [self.window close];
+}
+
+- (void)resetDefaults:(id)sender {
+  g_config.show_cpu = 1;
+  g_config.show_gpu = 1;
+  g_config.show_ane = 1;
+  g_config.show_memory = 1;
+  g_config.show_power = 1;
+  g_config.show_percent = 0;
+  g_config.show_effective = 0;
+  g_config.show_cpu_cores = 0;
+  g_config.show_temp_fans = 0;
+  g_config.gpu_area = 0;
+  g_config.item_spacing = 6;
+  g_config.font_size = 10;
+  g_config.power_font_size = 11;
+  g_config.history_minutes = 5;
+  g_config.system_colors = 1;
+  g_config.color_graphs = 1;
+  g_config.cpu_color[0] = '\0';
+  g_config.gpu_color[0] = '\0';
+  g_config.ane_color[0] = '\0';
+  g_config.mem_color[0] = '\0';
+  g_config.label_color[0] = '\0';
+  [self syncUI];
+  refreshAllMenuColors();
+  persistConfig();
 }
 
 - (void)showWindow:(id)sender {
@@ -1196,28 +1426,34 @@ static NSString *settingsHeaderTitle(NSString *key) {
   _gpuAreaCheck.state =
       g_config.gpu_area ? NSControlStateValueOn : NSControlStateValueOff;
   _gpuAreaCheck.enabled = g_config.show_effective != 0;
+  _gpuAreaLabel.textColor = g_config.show_effective != 0
+                                ? [NSColor labelColor]
+                                : [NSColor disabledControlTextColor];
   _systemColorsCheck.state =
       useSystemColors() ? NSControlStateValueOn : NSControlStateValueOff;
   _colorGraphsCheck.state =
       useColorGraphs() ? NSControlStateValueOn : NSControlStateValueOff;
   _coresCheck.enabled = g_config.show_cpu != 0;
+  _coresLabel.textColor = g_config.show_cpu != 0
+                              ? [NSColor labelColor]
+                              : [NSColor disabledControlTextColor];
   [self syncColorWellsEnabled];
 
   _spacingSlider.integerValue = g_config.item_spacing;
   _spacingLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.item_spacing];
+      [NSString stringWithFormat:@"%d pt", g_config.item_spacing];
 
   _fontSizeSlider.integerValue = g_config.font_size;
   _fontSizeLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.font_size];
+      [NSString stringWithFormat:@"%d pt", g_config.font_size];
 
   _powerFontSlider.integerValue = g_config.power_font_size;
   _powerFontLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.power_font_size];
+      [NSString stringWithFormat:@"%d pt", g_config.power_font_size];
 
   _historySlider.integerValue = g_config.history_minutes;
   _historyLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.history_minutes];
+      [NSString stringWithFormat:@"%d min", g_config.history_minutes];
 
   _cpuColorWell.color = cpuColor();
   _gpuColorWell.color = gpuColor();
@@ -1228,19 +1464,17 @@ static NSString *settingsHeaderTitle(NSString *key) {
 
 - (void)syncColorWellsEnabled {
   BOOL custom = !useSystemColors();
-  // A disabled NSColorWell still shows its color at full strength, so dim it
-  // as well to make it read as unavailable.
   for (NSColorWell *well in @[
          _cpuColorWell, _gpuColorWell, _aneColorWell, _memColorWell,
          _labelColorWell
        ]) {
     well.enabled = custom;
-    well.alphaValue = custom ? 1.0 : 0.3;
+    well.alphaValue = custom ? 1.0 : 0.35;
     if (!custom && well.active)
       [well deactivate];
   }
   for (NSTextField *label in _colorLabels) {
-    label.textColor = custom ? [NSColor labelColor]
+    label.textColor = custom ? [NSColor secondaryLabelColor]
                              : [NSColor disabledControlTextColor];
   }
 }
@@ -1257,9 +1491,15 @@ static NSString *settingsHeaderTitle(NSString *key) {
   g_config.show_temp_fans = _tempFansCheck.state == NSControlStateValueOn;
   g_config.gpu_area = _gpuAreaCheck.state == NSControlStateValueOn;
   _gpuAreaCheck.enabled = g_config.show_effective != 0;
+  _gpuAreaLabel.textColor = g_config.show_effective != 0
+                                ? [NSColor labelColor]
+                                : [NSColor disabledControlTextColor];
   g_config.system_colors = _systemColorsCheck.state == NSControlStateValueOn;
   g_config.color_graphs = _colorGraphsCheck.state == NSControlStateValueOn;
   _coresCheck.enabled = g_config.show_cpu != 0;
+  _coresLabel.textColor = g_config.show_cpu != 0
+                              ? [NSColor labelColor]
+                              : [NSColor disabledControlTextColor];
   [self syncColorWellsEnabled];
   refreshAllMenuColors();
   persistConfig();
@@ -1268,21 +1508,20 @@ static NSString *settingsHeaderTitle(NSString *key) {
 - (void)sliderChanged:(id)sender {
   g_config.item_spacing = _spacingSlider.intValue;
   _spacingLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.item_spacing];
+      [NSString stringWithFormat:@"%d pt", g_config.item_spacing];
 
   g_config.font_size = _fontSizeSlider.intValue;
   _fontSizeLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.font_size];
+      [NSString stringWithFormat:@"%d pt", g_config.font_size];
 
   g_config.power_font_size = _powerFontSlider.intValue;
   _powerFontLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.power_font_size];
+      [NSString stringWithFormat:@"%d pt", g_config.power_font_size];
 
   g_config.history_minutes = _historySlider.intValue;
   _historyLabel.stringValue =
-      [NSString stringWithFormat:@"%d", g_config.history_minutes];
+      [NSString stringWithFormat:@"%d min", g_config.history_minutes];
 
-  // Force button font update immediately
   MactopMenuBarDelegate *delegate = (MactopMenuBarDelegate *)[NSApp delegate];
   if (delegate && delegate.statusItem) {
     delegate.statusItem.button.font = [NSFont
@@ -3250,17 +3489,24 @@ static NSTimeInterval g_panelClosedAt = 0;
 @interface MactopActionView : NSView
 @property(copy, nonatomic) NSString *title;
 @property(copy, nonatomic) NSString *shortcut;
+@property(copy, nonatomic) NSString *symbolName;
 @property(assign, nonatomic) SEL action;
+@property(assign, nonatomic) BOOL destructive;
 @property(assign, nonatomic) BOOL hovered;
+@property(assign, nonatomic) BOOL pressed;
 @end
 @implementation MactopActionView
 - (instancetype)initWithTitle:(NSString *)title
                      shortcut:(NSString *)shortcut
+                       symbol:(NSString *)symbolName
+                  destructive:(BOOL)destructive
                        action:(SEL)action {
   self = [super initWithFrame:NSMakeRect(0, 0, 100, kPanelActionH)];
   if (self) {
     _title = [title copy];
     _shortcut = [shortcut copy];
+    _symbolName = [symbolName copy];
+    _destructive = destructive;
     _action = action;
   }
   return self;
@@ -3285,49 +3531,142 @@ static NSTimeInterval g_panelClosedAt = 0;
 }
 - (void)mouseExited:(NSEvent *)event {
   self.hovered = NO;
+  self.pressed = NO;
+  self.needsDisplay = YES;
+}
+- (void)mouseDown:(NSEvent *)event {
+  self.pressed = YES;
   self.needsDisplay = YES;
 }
 - (void)mouseUp:(NSEvent *)event {
   NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
-  if (!NSPointInRect(point, self.bounds))
-    return;
+  BOOL inside = NSPointInRect(point, self.bounds);
+  self.pressed = NO;
   self.hovered = NO;
   self.needsDisplay = YES;
+  if (!inside)
+    return;
   closePanel();
   [NSApp sendAction:self.action to:g_delegate from:self];
 }
 - (void)drawRect:(NSRect)dirtyRect {
-  NSColor *textColor = menuBarLabelColor();
-  NSColor *hintColor = labelDimColor();
-  if (self.hovered) {
-    [[NSColor selectedContentBackgroundColor] set];
-    [[NSBezierPath bezierPathWithRoundedRect:self.bounds xRadius:5 yRadius:5]
-        fill];
-    textColor = [NSColor alternateSelectedControlTextColor];
-    hintColor = [textColor colorWithAlphaComponent:0.75];
+  BOOL dark = NO;
+  if (@available(macOS 10.14, *)) {
+    NSAppearanceName match = [self.effectiveAppearance
+        bestMatchFromAppearancesWithNames:@[
+          NSAppearanceNameAqua, NSAppearanceNameDarkAqua
+        ]];
+    dark = [match isEqualToString:NSAppearanceNameDarkAqua];
   }
-  NSFont *font = [NSFont menuFontOfSize:13];
+  NSRect pill = NSInsetRect(self.bounds, 0.5, 0.5);
+  CGFloat radius = 9.0;
+  NSBezierPath *bgPath =
+      [NSBezierPath bezierPathWithRoundedRect:pill xRadius:radius yRadius:radius];
+
+  NSColor *fillColor =
+      [NSColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.065 : 0.045];
+  NSColor *strokeColor =
+      [NSColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.13 : 0.10];
+  NSColor *textColor = menuBarLabelColor();
+  NSColor *iconColor =
+      self.destructive
+          ? [[NSColor systemRedColor] colorWithAlphaComponent:0.85]
+          : [menuBarLabelColor() colorWithAlphaComponent:0.82];
+  NSColor *hintColor = labelDimColor();
+
+  if (self.pressed) {
+    if (self.destructive) {
+      fillColor = [[NSColor systemRedColor] colorWithAlphaComponent:0.85];
+      strokeColor = [[NSColor systemRedColor] colorWithAlphaComponent:0.95];
+      textColor = [NSColor whiteColor];
+      iconColor = [NSColor whiteColor];
+      hintColor = [[NSColor whiteColor] colorWithAlphaComponent:0.8];
+    } else {
+      fillColor =
+          [[NSColor controlAccentColor] colorWithAlphaComponent:0.85];
+      strokeColor =
+          [[NSColor controlAccentColor] colorWithAlphaComponent:0.95];
+      textColor = [NSColor whiteColor];
+      iconColor = [NSColor whiteColor];
+      hintColor = [[NSColor whiteColor] colorWithAlphaComponent:0.8];
+    }
+  } else if (self.hovered) {
+    if (self.destructive) {
+      fillColor = [[NSColor systemRedColor] colorWithAlphaComponent:0.18];
+      strokeColor = [[NSColor systemRedColor] colorWithAlphaComponent:0.42];
+      textColor = [NSColor systemRedColor];
+      iconColor = [NSColor systemRedColor];
+      hintColor = [[NSColor systemRedColor] colorWithAlphaComponent:0.75];
+    } else {
+      fillColor =
+          [NSColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.14 : 0.09];
+      strokeColor =
+          [NSColor colorWithWhite:dark ? 1.0 : 0.0 alpha:dark ? 0.24 : 0.16];
+      iconColor = textColor;
+    }
+  }
+
+  [fillColor set];
+  [bgPath fill];
+  [strokeColor set];
+  [bgPath setLineWidth:1.0];
+  [bgPath stroke];
+
+  NSFont *font = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+  NSFont *hintFont =
+      [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
   NSDictionary *titleAttrs =
       @{NSFontAttributeName : font, NSForegroundColorAttributeName : textColor};
-  NSDictionary *hintAttrs =
-      @{NSFontAttributeName : font, NSForegroundColorAttributeName : hintColor};
+  NSDictionary *hintAttrs = @{
+    NSFontAttributeName : hintFont,
+    NSForegroundColorAttributeName : hintColor
+  };
+
+  CGFloat leftPad = 10;
+  CGFloat rightPad = 10;
   CGFloat hintW = 0;
   if (self.shortcut.length > 0) {
     NSSize hs = [self.shortcut sizeWithAttributes:hintAttrs];
-    hintW = hs.width + 6;
+    CGFloat capW = hs.width + 10;
+    CGFloat capH = 18;
+    NSRect capRect = NSMakeRect(self.bounds.size.width - rightPad - capW,
+                                (self.bounds.size.height - capH) / 2.0, capW,
+                                capH);
+    NSBezierPath *cap =
+        [NSBezierPath bezierPathWithRoundedRect:capRect xRadius:5 yRadius:5];
+    [[NSColor colorWithWhite:dark ? 1.0 : 0.0
+                       alpha:(self.pressed ? 0.18 : (dark ? 0.07 : 0.05))] set];
+    [cap fill];
     [self.shortcut
-           drawAtPoint:NSMakePoint(self.bounds.size.width - hs.width - 8,
-                                   (self.bounds.size.height - hs.height) / 2.0)
+           drawAtPoint:NSMakePoint(NSMidX(capRect) - hs.width / 2.0,
+                                   NSMidY(capRect) - hs.height / 2.0)
         withAttributes:hintAttrs];
+    hintW = capW + 6;
   }
+
+  CGFloat iconW = 0;
+  if (self.symbolName.length > 0) {
+    NSImage *sym = settingsSymbol(self.symbolName, 12.5, iconColor);
+    if (sym) {
+      CGFloat side = 14;
+      NSRect iconRect = NSMakeRect(leftPad,
+                                   (self.bounds.size.height - side) / 2.0,
+                                   side, side);
+      [sym drawInRect:iconRect];
+      iconW = side + 6;
+    }
+  }
+
   NSSize ts = [self.title sizeWithAttributes:titleAttrs];
   NSMutableParagraphStyle *style = [[NSMutableParagraphStyle alloc] init];
   style.lineBreakMode = NSLineBreakByTruncatingTail;
   NSMutableDictionary *clipped = [titleAttrs mutableCopy];
   clipped[NSParagraphStyleAttributeName] = style;
-  [self.title drawInRect:NSMakeRect(8, (self.bounds.size.height - ts.height) / 2.0,
-                                    self.bounds.size.width - 16 - hintW,
-                                    ts.height)
+  CGFloat textX = leftPad + iconW;
+  CGFloat textW = MAX(0, self.bounds.size.width - textX - rightPad - hintW);
+  [self.title drawInRect:NSMakeRect(textX,
+                                    (self.bounds.size.height - ts.height) / 2.0,
+                                    textW, ts.height)
           withAttributes:clipped];
 }
 @end
@@ -3533,8 +3872,8 @@ static void layoutPanel(void) {
   y -= 4;
   g_panelSepBottom.frame =
       NSMakeRect(kPanelPad + kPanelRowInset, y, contentW - 2 * kPanelRowInset, 1);
-  y -= 5 + kPanelActionH;
-  CGFloat actionGap = 6;
+  y -= 6 + kPanelActionH;
+  CGFloat actionGap = 8;
   CGFloat actionW =
       floor((contentW - 2 * kPanelRowInset -
              actionGap * ((CGFloat)g_panelActions.count - 1)) /
@@ -3976,8 +4315,11 @@ static void buildMenu(void) {
     background.blendingMode = NSVisualEffectBlendingModeBehindWindow;
     background.state = NSVisualEffectStateActive;
     background.wantsLayer = YES;
-    background.layer.cornerRadius = 12;
+    background.layer.cornerRadius = 16;
     background.layer.masksToBounds = YES;
+    background.layer.borderWidth = 1.0;
+    background.layer.borderColor =
+        [[NSColor colorWithWhite:1.0 alpha:0.12] CGColor];
     panel.contentView = background;
 
     g_panelBrand =
@@ -4012,16 +4354,18 @@ static void buildMenu(void) {
 
     g_panelActions = [NSMutableArray array];
     NSArray *actions = @[
-      @[ localize(@"Menu_Settings"), @"⌘,", @"openSettings:" ],
-      @[ localize(@"Menu_OpenGitHub"), @"", @"openGitHub:" ],
-      @[ localize(@"Menu_OpenTUI"), @"⌘T", @"openTUI:" ],
-      @[ localize(@"Menu_Quit"), @"⌘Q", @"quitApp:" ]
+      @[ localize(@"Menu_Settings"), @"⌘,", @"gearshape", @NO, @"openSettings:" ],
+      @[ localize(@"Menu_OpenGitHub"), @"", @"arrow.up.right.square", @NO, @"openGitHub:" ],
+      @[ localize(@"Menu_OpenTUI"), @"⌘T", @"terminal", @NO, @"openTUI:" ],
+      @[ localize(@"Menu_Quit"), @"⌘Q", @"power", @YES, @"quitApp:" ]
     ];
     for (NSArray *spec in actions) {
       MactopActionView *action =
           [[MactopActionView alloc] initWithTitle:spec[0]
                                          shortcut:spec[1]
-                                           action:NSSelectorFromString(spec[2])];
+                                           symbol:spec[2]
+                                      destructive:[spec[3] boolValue]
+                                           action:NSSelectorFromString(spec[4])];
       [g_panelActions addObject:action];
       [background addSubview:action];
     }

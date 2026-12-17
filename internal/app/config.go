@@ -70,21 +70,16 @@ type MenuBarConfig struct {
 	BarOrder        string `json:"bar_order,omitempty"`        // Comma-separated order of status bar items (default: cpu,gpu,ane,memory)
 }
 
-// OverlayConfig controls the appearance and behavior of the --overlay HUD
 type OverlayConfig struct {
-	// CollapsedSections defines which sections are visible in collapsed mode.
-	// Valid values: fps, frame, cpu, gpu, ane, memory
-	// Default: ["fps", "frame", "cpu", "gpu", "memory"]
 	CollapsedSections []string `json:"collapsed_sections,omitempty"`
-
-	// ExpandedOrder defines the section display order in expanded mode.
-	// Valid values: fps, frame, cpu, gpu, ane, memory, swap, power,
-	//              bandwidth, gpu_freq, temps, thermal, fans, network
-	// Default: all sections in canonical order
-	ExpandedOrder []string `json:"expanded_order,omitempty"`
-
-	// Opacity overrides the overlay opacity (0.15-1.0)
-	Opacity *float64 `json:"opacity,omitempty"`
+	ExpandedOrder     []string `json:"expanded_order,omitempty"`
+	Opacity           *float64 `json:"opacity,omitempty"`
+	Theme             string   `json:"theme,omitempty"`
+	Style             string   `json:"style,omitempty"`
+	Scale             string   `json:"scale,omitempty"`
+	Position          string   `json:"position,omitempty"`
+	ShowSparklines    *bool    `json:"show_sparklines,omitempty"`
+	ShowHeader        *bool    `json:"show_header,omitempty"`
 }
 
 type AppConfig struct {
@@ -215,11 +210,43 @@ func filterValidSections(sections []string) []string {
 	return result
 }
 
-// loadOverlayConfig returns the overlay config with defaults applied
+func normalizeOverlayChoice(val string, allowed []string, fallback string) string {
+	v := strings.ToLower(strings.TrimSpace(val))
+	for _, a := range allowed {
+		if v == a {
+			return v
+		}
+	}
+	return fallback
+}
+
+func normalizeOverlayTheme(val string) string {
+	return normalizeOverlayChoice(val, []string{"glass", "matrix", "cyan", "amber", "rose", "mono"}, "glass")
+}
+
+func normalizeOverlayStyle(val string) string {
+	return normalizeOverlayChoice(val, []string{"glass", "solid"}, "glass")
+}
+
+func normalizeOverlayScale(val string) string {
+	return normalizeOverlayChoice(val, []string{"compact", "normal", "large"}, "normal")
+}
+
+func normalizeOverlayPosition(val string) string {
+	return normalizeOverlayChoice(val, []string{"top-left", "top-right", "bottom-left", "bottom-right"}, "top-left")
+}
+
 func loadOverlayConfig() OverlayConfig {
+	defaultTrue := true
 	cfg := OverlayConfig{
 		CollapsedSections: append([]string(nil), overlayDefaultCollapsed...),
 		ExpandedOrder:     append([]string(nil), overlayDefaultExpanded...),
+		Theme:             "glass",
+		Style:             "glass",
+		Scale:             "normal",
+		Position:          "top-left",
+		ShowSparklines:    &defaultTrue,
+		ShowHeader:        &defaultTrue,
 	}
 	if currentConfig.Overlay == nil {
 		return cfg
@@ -239,6 +266,24 @@ func loadOverlayConfig() OverlayConfig {
 	}
 	if o.Opacity != nil {
 		cfg.Opacity = o.Opacity
+	}
+	if o.Theme != "" {
+		cfg.Theme = normalizeOverlayTheme(o.Theme)
+	}
+	if o.Style != "" {
+		cfg.Style = normalizeOverlayStyle(o.Style)
+	}
+	if o.Scale != "" {
+		cfg.Scale = normalizeOverlayScale(o.Scale)
+	}
+	if o.Position != "" {
+		cfg.Position = normalizeOverlayPosition(o.Position)
+	}
+	if o.ShowSparklines != nil {
+		cfg.ShowSparklines = o.ShowSparklines
+	}
+	if o.ShowHeader != nil {
+		cfg.ShowHeader = o.ShowHeader
 	}
 	return cfg
 }
