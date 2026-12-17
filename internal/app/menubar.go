@@ -52,6 +52,7 @@ typedef struct {
     double tflops_fp32;
     char rdma_status[64];
     double dram_bw_combined_gbs;
+    double ane_bw_combined_gbs;
     int fan_count;
     int fan_rpm[4];
     char fan_name[4][32];
@@ -716,6 +717,7 @@ func updateMenuBarFromPayload(p MenuBarMetricsPayload) {
 
 	// DRAM Bandwidth
 	cm.dram_bw_combined_gbs = C.double(p.CPUMetrics.DRAMBWCombined)
+	cm.ane_bw_combined_gbs = C.double(p.CPUMetrics.ANEBW)
 
 	// SysInfo Mapping
 	cm.gpu_core_count = C.int(p.SysInfo.GPUCoreCount)

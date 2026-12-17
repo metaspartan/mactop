@@ -59,6 +59,7 @@ typedef struct {
   double tflops_fp32;
   char rdma_status[64];
   double dram_bw_combined_gbs;
+  double ane_bw_combined_gbs;
   int fan_count;
   int fan_rpm[4];
   char fan_name[4][32];
@@ -188,6 +189,8 @@ typedef enum {
   SeriesGPUPlain,
   SeriesGPUFreq,
   SeriesANE,
+  SeriesANEWatts,
+  SeriesANEBW,
   SeriesMem,
   SeriesMemBW,
   SeriesMemPressure,
@@ -242,7 +245,7 @@ static NSFont *headerFont(void);
 static NSColor *labelDimColor(void);
 static NSColor *valueColor(void);
 static NSColor *headerColor(void);
-static NSImage *drawStatusBarImage(double cpu, double gpu, BOOL aneOn,
+static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                                    double memPct, double watts,
                                    const double *cores, int coreCount,
                                    double temp, const int *fanRpm,
@@ -810,6 +813,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong, nonatomic) MactopRow *cpuPSparkItem;
 @property(strong, nonatomic) MactopRow *cpuSSparkItem;
 @property(strong, nonatomic) MactopRow *gpuSparkItem;
+@property(strong, nonatomic) MactopRow *aneSparkItem;
 @property(strong, nonatomic) MactopRow *thermalSparkItem;
 @property(strong, nonatomic) MactopRow *memSparkItem;
 @property(strong, nonatomic) MactopRow *diskSparkItem;
@@ -1661,39 +1665,7 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
   }
 }
 
-// The Neural Engine has no bar. What the system reports for it is whether it
-// is working, not how hard, so a bar only ever stood empty or full. Its
-// symbol says the same in a fraction of the room: plain while the engine is
-// idle, cut out of a filled plate while it works.
-static void drawAneIndicator(CGFloat x, CGFloat h, CGFloat fontSize, BOOL on) {
-  CGFloat box = fontSize + 2;
-  NSRect slot = NSMakeRect(x, (h - box) / 2.0, box, box);
-  if (on) {
-    [statusBarFillColor(aneColor()) set];
-    [[NSBezierPath bezierPathWithRoundedRect:NSInsetRect(slot, -1, -1)
-                                     xRadius:3
-                                     yRadius:3] fill];
-    if (drawStatusSymbol(@"brain", NSInsetRect(slot, 1, 1), fontSize - 1, 0,
-                         NSCompositingOperationDestinationOut))
-      return;
-  } else if (drawStatusSymbol(@"brain", slot, fontSize, 0,
-                              NSCompositingOperationSourceOver)) {
-    return;
-  }
-  NSDictionary *attrs = @{
-    NSFontAttributeName : [NSFont monospacedDigitSystemFontOfSize:fontSize
-                                                           weight:NSFontWeightBold],
-    NSForegroundColorAttributeName : statusTextColor()
-  };
-  NSSize ls = [@"A" sizeWithAttributes:attrs];
-  NSRect letter = NSMakeRect(NSMidX(slot) - ls.width / 2.0,
-                             NSMidY(slot) - ls.height / 2.0, ls.width,
-                             ls.height);
-  [[[NSAttributedString alloc] initWithString:@"A" attributes:attrs]
-      drawInRect:letter];
-}
-
-static NSImage *drawStatusBarImage(double cpu, double gpu, BOOL aneOn,
+static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                                    double memPct, double watts,
                                    const double *cores, int coreCount,
                                    double temp, const int *fanRpm,
@@ -1859,8 +1831,6 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, BOOL aneOn,
     tempSectionW += tempPadR;
   }
 
-  // The ANE takes the room of its symbol only; see drawAneIndicator.
-  CGFloat aneSectionW = labelW;
   int sections = 0;
   CGFloat sectionsW = 0;
   if (g_config.show_cpu) {
@@ -1872,7 +1842,7 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, BOOL aneOn,
     sections++;
   }
   if (g_config.show_ane) {
-    sectionsW += aneSectionW;
+    sectionsW += sectionW;
     sections++;
   }
   if (g_config.show_memory) {
@@ -1916,8 +1886,9 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, BOOL aneOn,
     x += sectionW + gap;
   }
   if (g_config.show_ane) {
-    drawAneIndicator(x, h, fontSize, aneOn);
-    x += aneSectionW + gap;
+    drawHBar(@"A", ane, aneColor(), x, barY, barW, barH, g_config.show_percent,
+             NULL, 0, kNoBarBase);
+    x += sectionW + gap;
   }
   if (g_config.show_memory) {
     g_statusFillOverride = memoryPressureColor();
@@ -2044,11 +2015,13 @@ static const chart_scale_t kChartCelsiusRPM = {
 // scale: what it peaks at depends on the chip, from a few GB/s to hundreds.
 static const chart_scale_t kChartPercentBandwidth = {
     0, 100, 0, ChartUnitPercent, 0, 0, 1, ChartUnitBandwidth, NO};
+static const chart_scale_t kChartPercentWatts = {
+    0, 100, 0, ChartUnitPercent, 0, 0, 1, ChartUnitWatts, NO};
 
-// Top frequencies of the CPU clusters and of the GPU in MHz, from the
-// latest sample; 0 until known.
 static double g_clusterMaxMHz[ClusterCount] = {0, 0, 0};
 static double g_gpuFreqMaxMHz = 0;
+static BOOL g_aneWattsSeen = NO;
+static BOOL g_aneBWSeen = NO;
 
 // Usage in percent with the clock on a second scale of 0..freqMaxMHz.
 static chart_scale_t chartPercentWithClock(double freqMaxMHz) {
@@ -2118,11 +2091,11 @@ static CGFloat chartAxisWidth(NSDictionary *attrs) {
   for (int unit = 0; unit < ChartUnitCount; unit++)
     width = MAX(width,
                 [chartWidestLabel(unit) sizeWithAttributes:attrs].width);
-  // The pairs of scales that share an axis.
-  chart_unit_t pairs[3][2] = {{ChartUnitPercent, ChartUnitFrequency},
+  chart_unit_t pairs[4][2] = {{ChartUnitPercent, ChartUnitFrequency},
                               {ChartUnitPercent, ChartUnitBandwidth},
+                              {ChartUnitPercent, ChartUnitWatts},
                               {ChartUnitCelsius, ChartUnitRPM}};
-  for (int i = 0; i < 3; i++)
+  for (int i = 0; i < 4; i++)
     width = MAX(width,
                 chartAltColumnX(attrs, pairs[i][0]) +
                     [chartWidestLabel(pairs[i][1]) sizeWithAttributes:attrs]
@@ -3543,13 +3516,17 @@ static void layoutPanel(void) {
                                       y - sparkH)];
     cpuIndex++;
   }
+  CGFloat fullSparkW = contentW - 2 * kPanelRowInset;
   for (NSUInteger i = 0; i < g_panelSparks.count; i++) {
     MactopChartView *spark = (MactopChartView *)g_panelSparks[i].view;
     spark.hidden = processTab;
-    [spark setCellWidth:sparkW];
-    [spark setFrameOrigin:NSMakePoint(kPanelPad + kPanelRowInset +
-                                          (i % 2) * (sparkW + kPanelColGap),
-                                      y - (cpuSparkRows + i / 2 + 1) * sparkH)];
+    BOOL lastOdd =
+        (i == g_panelSparks.count - 1) && (g_panelSparks.count % 2 == 1);
+    [spark setCellWidth:lastOdd ? fullSparkW : sparkW];
+    [spark setFrameOrigin:NSMakePoint(
+                              kPanelPad + kPanelRowInset +
+                                  (lastOdd ? 0 : (i % 2) * (sparkW + kPanelColGap)),
+                              y - (cpuSparkRows + i / 2 + 1) * sparkH)];
   }
   y -= sparkRows * sparkH;
 
@@ -3826,13 +3803,6 @@ static void buildMenu(void) {
         makeChartItem(^(MactopChartView *view, NSSize size) {
           BOOL effective = g_config.show_effective != 0;
           BOOL clock = g_gpuFreqMaxMHz > 0;
-          // The Neural Engine is either working or not, which does not
-          // make a graph of its own: the stretches it was working are
-          // tinted on this one.
-          MactopChartExtras *extras = [[MactopChartExtras alloc] init];
-          extras.bandSeries = SeriesANE;
-          extras.bandColor = graphAneColor();
-          extras.bandLegend = chartTitle(@"Overlay_ANE");
           drawHistory(view, size, effective ? SeriesGPU : SeriesGPUPlain,
                       clock ? SeriesGPUFreq : kNoSeries, graphGpuColor(), nil,
                       localize(@"Menu_GPU"),
@@ -3840,7 +3810,16 @@ static void buildMenu(void) {
                       chartTitle(@"Menu_Frequency"),
                       clock ? chartPercentWithClock(g_gpuFreqMaxMHz)
                             : kChartPercent,
-                      extras);
+                      nil);
+        });
+    g_delegate.aneSparkItem =
+        makeChartItem(^(MactopChartView *view, NSSize size) {
+          BOOL useBW = !g_aneWattsSeen && g_aneBWSeen;
+          drawHistory(view, size, SeriesANE,
+                      useBW ? SeriesANEBW : SeriesANEWatts, graphAneColor(),
+                      nil, localize(@"Overlay_ANE"), chartTitle(@"Menu_Usage"),
+                      useBW ? @"BW" : chartTitle(@"Menu_Power"),
+                      useBW ? kChartPercentBandwidth : kChartPercentWatts, nil);
         });
     g_delegate.memSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
@@ -3964,9 +3943,10 @@ static void buildMenu(void) {
       ]
     ];
     g_panelSparks = @[
-      g_delegate.gpuSparkItem, g_delegate.memSparkItem,
-      g_delegate.powerSparkItem, g_delegate.thermalSparkItem,
-      g_delegate.diskSparkItem, g_delegate.netSparkItem
+      g_delegate.gpuSparkItem, g_delegate.aneSparkItem,
+      g_delegate.memSparkItem, g_delegate.thermalSparkItem,
+      g_delegate.diskSparkItem, g_delegate.netSparkItem,
+      g_delegate.powerSparkItem
     ];
     g_panelCpuSparks = @[
       g_delegate.cpuESparkItem, g_delegate.cpuPSparkItem,
@@ -4129,12 +4109,7 @@ void cleanupMenuBar(void) {
 // 20 mJ kept it up for five. So the floor only counts until this run has
 // seen the engine draw power at all, which is when it is known that power
 // is reported on this machine.
-static BOOL g_aneWattsSeen = NO;
-static BOOL aneIsOn(const menubar_metrics_t *m) {
-  if (m->ane_watts >= 0.01)
-    return YES;
-  return !g_aneWattsSeen && m->ane_percent > 0;
-}
+
 
 // A cluster's row: its clock and its effective usage. Effective usage is
 // given per cluster only. Averaged over the whole chip it counts a core of
@@ -4317,7 +4292,7 @@ static void renderStatusImage(void) {
     memPct = (double)m->mem_used_bytes / (double)m->mem_total_bytes * 100.0;
   g_delegate.statusItem.button.image = drawStatusBarImage(
       effective ? m->cpu_effective_percent : m->cpu_percent,
-      effective ? m->gpu_effective_percent : m->gpu_percent, aneIsOn(m),
+      effective ? m->gpu_effective_percent : m->gpu_percent, m->ane_percent,
       memPct, m->total_watts,
       effective ? m->core_effective_percent : m->core_percent, m->core_count,
       m->cpu_temp, m->fan_rpm, m->fan_count, effective ? m->cpu_percent : -1,
@@ -4601,8 +4576,11 @@ static void updateFanOverlay(void) {
     g_gpuFreqMaxMHz = metrics.gpu_freq_max_mhz;
     if (metrics.ane_watts > 0)
       g_aneWattsSeen = YES;
-    BOOL aneOn = aneIsOn(&metrics);
-    sample[SeriesANE] = aneOn ? 1 : 0;
+    if (metrics.ane_bw_combined_gbs > 0)
+      g_aneBWSeen = YES;
+    sample[SeriesANE] = MIN(100.0, MAX(0.0, metrics.ane_percent));
+    sample[SeriesANEWatts] = MAX(0.0, metrics.ane_watts);
+    sample[SeriesANEBW] = MAX(0.0, metrics.ane_bw_combined_gbs);
     sample[SeriesMem] = memPct;
     sample[SeriesMemPressure] = metrics.mem_pressure_level;
     sample[SeriesMemBW] = metrics.dram_bw_combined_gbs;
