@@ -659,6 +659,7 @@ func collectMetrics(done chan struct{}, cpumetricsChan chan CPUMetrics, gpumetri
 
 		sampleDuration := max(updateInterval, 100)
 
+		setFullTempList(wantAllTemps())
 		m := normalizeSocMetricsPower(sampleSocMetrics(sampleDuration / 2))
 
 		thermalLevel := getThermalStateLevel()
@@ -770,6 +771,14 @@ func updatePrometheusSensors(fans []FanInfo, sensors []TempSensor) {
 			delete(tempSensorChildren, id)
 		}
 	}
+}
+
+// wantAllTemps reports whether the TUI needs the full temperature sensor list:
+// the fan layout shows it and Prometheus exports it. Every other layout shows
+// only the CPU and GPU averages, so the per-sensor SMC reads can be skipped.
+// Headless mode samples elsewhere and keeps the C default (full list).
+func wantAllTemps() bool {
+	return currentConfig.DefaultLayout == LayoutFan || prometheusPort != ""
 }
 
 func shouldCollectPorts() bool {
