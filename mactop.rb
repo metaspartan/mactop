@@ -5,14 +5,14 @@
 class Mactop < Formula
   desc "Apple Silicon Monitor Top written in Go Lang"
   homepage "https://github.com/metaspartan/mactop"
-  version "2.1.7"
+  version "2.1.8"
 
   depends_on "macos"
   depends_on :macos
 
   if Hardware::CPU.arm?
-    url "https://github.com/metaspartan/mactop/releases/download/v2.1.7/mactop_2.1.7_darwin_arm64.tar.gz"
-    sha256 "ada2da7e2ef2d3cef5f994fd203c2e1094125501af19bbce8b17058bad372fbe"
+    url "https://github.com/metaspartan/mactop/releases/download/v2.1.8/mactop_2.1.8_darwin_arm64.tar.gz"
+    sha256 "01a5c3d8811a7bdf13368f0ffec31c230a4fd5b18df840babc70ea686d404ae7"
 
     define_method(:install) do
       bin.install "mactop"
