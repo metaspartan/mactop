@@ -84,7 +84,7 @@ func loadCatalogs(langs []string) {
 // or POSIX locale ("zh-Hant" -> "zh", "pt_BR.UTF-8" -> "pt").
 func primarySubtag(tag string) string {
 	tag = strings.ToLower(strings.ReplaceAll(tag, "_", "-"))
-	if i := strings.IndexAny(tag, "-."); i >= 0 {
+	if i := strings.IndexAny(tag, "-.@"); i >= 0 {
 		tag = tag[:i]
 	}
 	return tag
@@ -151,8 +151,8 @@ func normalizeLanguageTag(raw string) string {
 		return ""
 	}
 	normalized := strings.ReplaceAll(raw, "_", "-")
-	if dot := strings.Index(normalized, "."); dot != -1 {
-		normalized = normalized[:dot]
+	if cut := strings.IndexAny(normalized, ".@"); cut != -1 {
+		normalized = normalized[:cut]
 	}
 	parts := strings.Split(strings.ToLower(normalized), "-")
 	if len(parts) == 0 || parts[0] == "" {
