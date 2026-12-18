@@ -1131,8 +1131,92 @@ static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
   return well;
 }
 
+static NSArray<NSArray<NSString *> *> *sharedIconCatalog(void) {
+  static NSArray<NSArray<NSString *> *> *catalog = nil;
+  if (!catalog) {
+    catalog = @[
+      @[ @"", @"Compute" ],
+      @[ @"cpu", @"Chip" ],
+      @[ @"cpu.fill", @"Chip Fill" ],
+      @[ @"square.grid.2x2", @"4-Core" ],
+      @[ @"square.grid.2x2.fill", @"4-Core Fill" ],
+      @[ @"square.grid.3x3", @"Grid" ],
+      @[ @"square.grid.3x3.fill", @"Grid Fill" ],
+      @[ @"desktopcomputer", @"Desktop" ],
+      @[ @"laptopcomputer", @"Laptop" ],
+      @[ @"macmini", @"Mac mini" ],
+      @[ @"server.rack", @"Server" ],
+      @[ @"terminal", @"Terminal" ],
+      @[ @"terminal.fill", @"Term Fill" ],
+      @[ @"gearshape", @"Gear" ],
+      @[ @"gearshape.fill", @"Gear Fill" ],
+      @[ @"", @"Graphics" ],
+      @[ @"cube", @"Cube" ],
+      @[ @"cube.fill", @"Cube Fill" ],
+      @[ @"cube.transparent", @"Wireframe" ],
+      @[ @"square.3.layers.3d", @"3D Layers" ],
+      @[ @"display", @"Display" ],
+      @[ @"sparkles", @"Sparkles" ],
+      @[ @"sparkle", @"Sparkle" ],
+      @[ @"wand.and.stars", @"Magic" ],
+      @[ @"paintpalette", @"Palette" ],
+      @[ @"gamecontroller", @"Gaming" ],
+      @[ @"gamecontroller.fill", @"Game Fill" ],
+      @[ @"hexagon", @"Hexagon" ],
+      @[ @"hexagon.fill", @"Hex Fill" ],
+      @[ @"", @"Neural & Data" ],
+      @[ @"brain", @"Brain" ],
+      @[ @"brain.head.profile", @"Neural" ],
+      @[ @"atom", @"Atom" ],
+      @[ @"network", @"Network" ],
+      @[ @"waveform.path.ecg", @"Pulse" ],
+      @[ @"waveform", @"Waveform" ],
+      @[ @"chart.bar.fill", @"Bars" ],
+      @[ @"chart.xyaxis.line", @"Chart" ],
+      @[ @"function", @"Math" ],
+      @[ @"", @"Memory & Storage" ],
+      @[ @"memorychip", @"Memory" ],
+      @[ @"memorychip.fill", @"Mem Fill" ],
+      @[ @"internaldrive", @"Drive" ],
+      @[ @"internaldrive.fill", @"Drive Fill" ],
+      @[ @"externaldrive", @"Ext Drive" ],
+      @[ @"cylinder", @"Cylinder" ],
+      @[ @"cylinder.split.1x2", @"Split" ],
+      @[ @"square.stack.3d.up", @"Stack" ],
+      @[ @"square.stack.3d.up.fill", @"Stack Fill" ],
+      @[ @"tray.full", @"Buffer" ],
+      @[ @"", @"Power & Thermal" ],
+      @[ @"bolt.fill", @"Bolt" ],
+      @[ @"bolt", @"Bolt Line" ],
+      @[ @"bolt.circle.fill", @"Bolt Ring" ],
+      @[ @"bolt.horizontal.fill", @"Surge" ],
+      @[ @"flame", @"Flame" ],
+      @[ @"flame.fill", @"Flame Fill" ],
+      @[ @"powerplug.fill", @"Plug" ],
+      @[ @"battery.100", @"Battery" ],
+      @[ @"thermometer", @"Thermal" ],
+      @[ @"fanblades.fill", @"Fan" ],
+      @[ @"gauge", @"Gauge" ],
+      @[ @"speedometer", @"Speed" ],
+      @[ @"", @"Symbols" ],
+      @[ @"hare.fill", @"Fast" ],
+      @[ @"tortoise.fill", @"Slow" ],
+      @[ @"star.fill", @"Star" ],
+      @[ @"diamond.fill", @"Diamond" ],
+      @[ @"circle.fill", @"Dot" ],
+      @[ @"shield.fill", @"Shield" ],
+      @[ @"crown.fill", @"Crown" ],
+      @[ @"heart.fill", @"Heart" ],
+      @[ @"applelogo", @"Apple" ],
+    ];
+  }
+  return catalog;
+}
+
+static const NSInteger kCustomIconItemTag = 9999;
+
 - (NSPopUpButton *)addIconPicker:(NSString *)key
-                         presets:(NSArray<NSArray<NSString *> *> *)presets
+                     letterLabel:(NSString *)letterLabel
                               to:(NSView *)card
                              atX:(CGFloat)x
                                y:(CGFloat)y
@@ -1145,19 +1229,48 @@ static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
   popup.target = self;
   popup.action = @selector(iconChanged:);
 
-  for (NSArray<NSString *> *preset in presets) {
-    NSString *val = preset[0];
-    NSString *title = preset[1];
-    NSString *sym = preset[2];
+  if (letterLabel.length > 0) {
+    NSMenuItem *letterItem = [[NSMenuItem alloc]
+        initWithTitle:[NSString stringWithFormat:@"Letter %@", letterLabel]
+               action:nil
+        keyEquivalent:@""];
+    letterItem.representedObject = @"letter";
+    [popup.menu addItem:letterItem];
+  }
+
+  NSMenuItem *noneItem = [[NSMenuItem alloc] initWithTitle:@"None"
+                                                    action:nil
+                                             keyEquivalent:@""];
+  noneItem.representedObject = @"none";
+  [popup.menu addItem:noneItem];
+
+  NSMenuItem *customItem = [[NSMenuItem alloc] initWithTitle:@"Custom…"
+                                                      action:nil
+                                               keyEquivalent:@""];
+  customItem.representedObject = @"__custom__";
+  NSImage *customImg = settingsSymbol(@"magnifyingglass", 12, [NSColor labelColor]);
+  if (customImg)
+    customItem.image = customImg;
+  [popup.menu addItem:customItem];
+
+  for (NSArray<NSString *> *entry in sharedIconCatalog()) {
+    NSString *sym = entry[0];
+    NSString *title = entry[1];
+    if (sym.length == 0) {
+      [popup.menu addItem:[NSMenuItem separatorItem]];
+      if (@available(macOS 14.0, *)) {
+        [popup.menu addItem:[NSMenuItem sectionHeaderWithTitle:title]];
+      }
+      continue;
+    }
+    NSImage *img = settingsSymbol(sym, 12, [NSColor labelColor]);
+    if (!img)
+      continue;
     NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
                                                   action:nil
                                            keyEquivalent:@""];
-    item.representedObject = val;
-    if (sym.length > 0) {
-      NSImage *img = settingsSymbol(sym, 12, [NSColor labelColor]);
-      if (img)
-        item.image = img;
-    }
+    item.representedObject = sym;
+    item.image = img;
     [popup.menu addItem:item];
   }
   [card addSubview:popup];
@@ -1175,13 +1288,18 @@ static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
 
 static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
                             NSString *defaultSym) {
+  for (NSInteger i = popup.numberOfItems - 1; i >= 0; i--) {
+    if ([popup itemAtIndex:i].tag == kCustomIconItemTag) {
+      [popup removeItemAtIndex:i];
+    }
+  }
   NSString *cur =
       (rawValue && rawValue[0]) ? [NSString stringWithUTF8String:rawValue] : @"";
-  if ([cur isEqualToString:defaultSym])
-    cur = @"";
+  if (cur.length == 0)
+    cur = defaultSym;
   for (NSInteger i = 0; i < popup.numberOfItems; i++) {
     NSString *rep = [popup itemAtIndex:i].representedObject;
-    if ([rep isEqualToString:cur]) {
+    if (rep && [rep caseInsensitiveCompare:cur] == NSOrderedSame) {
       [popup selectItemAtIndex:i];
       return;
     }
@@ -1191,10 +1309,11 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
                                                     action:nil
                                              keyEquivalent:@""];
     custom.representedObject = cur;
+    custom.tag = kCustomIconItemTag;
     NSImage *img = settingsSymbol(cur, 12, [NSColor labelColor]);
     if (img)
       custom.image = img;
-    [popup.menu addItem:custom];
+    [popup.menu insertItem:custom atIndex:0];
     [popup selectItem:custom];
   } else {
     [popup selectItemAtIndex:0];
@@ -1446,74 +1565,35 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
   CGFloat ix = 14;
   CGFloat iy = 12;
   _cpuIconPopup = [self addIconPicker:@"Menu_CPU"
-                              presets:@[
-                                @[ @"", @"Chip", @"cpu" ],
-                                @[ @"cpu.fill", @"Fill", @"cpu.fill" ],
-                                @[ @"square.grid.2x2", @"Cores", @"square.grid.2x2" ],
-                                @[ @"gauge.medium", @"Gauge", @"gauge.medium" ],
-                                @[ @"bolt.horizontal", @"Pulse", @"bolt.horizontal" ],
-                                @[ @"letter", @"Letter C", @"" ],
-                                @[ @"none", @"None", @"" ],
-                              ]
+                          letterLabel:@"C"
                                    to:iconCard
                                   atX:ix
                                     y:iy
                                 width:chipW];
   ix += chipW;
   _gpuIconPopup = [self addIconPicker:@"Menu_GPU"
-                              presets:@[
-                                @[ @"", @"Cube", @"cube" ],
-                                @[ @"cube.fill", @"Fill", @"cube.fill" ],
-                                @[ @"sparkles", @"Spark", @"sparkles" ],
-                                @[ @"display", @"Display", @"display" ],
-                                @[ @"square.3.layers.3d", @"Layers", @"square.3.layers.3d" ],
-                                @[ @"letter", @"Letter G", @"" ],
-                                @[ @"none", @"None", @"" ],
-                              ]
+                          letterLabel:@"G"
                                    to:iconCard
                                   atX:ix
                                     y:iy
                                 width:chipW];
   ix += chipW;
   _aneIconPopup = [self addIconPicker:@"Overlay_ANE"
-                              presets:@[
-                                @[ @"", @"Brain", @"brain" ],
-                                @[ @"brain.head.profile", @"Neural", @"brain.head.profile" ],
-                                @[ @"wand.and.stars", @"AI", @"wand.and.stars" ],
-                                @[ @"atom", @"Atom", @"atom" ],
-                                @[ @"bolt.circle", @"Engine", @"bolt.circle" ],
-                                @[ @"letter", @"Letter A", @"" ],
-                                @[ @"none", @"None", @"" ],
-                              ]
+                          letterLabel:@"A"
                                    to:iconCard
                                   atX:ix
                                     y:iy
                                 width:chipW];
   ix += chipW;
   _memIconPopup = [self addIconPicker:@"Menu_RAM"
-                              presets:@[
-                                @[ @"", @"Chip", @"memorychip" ],
-                                @[ @"memorychip.fill", @"Fill", @"memorychip.fill" ],
-                                @[ @"internaldrive", @"Drive", @"internaldrive" ],
-                                @[ @"cylinder", @"Stack", @"cylinder" ],
-                                @[ @"square.stack.3d.up", @"Blocks", @"square.stack.3d.up" ],
-                                @[ @"letter", @"Letter M", @"" ],
-                                @[ @"none", @"None", @"" ],
-                              ]
+                          letterLabel:@"M"
                                    to:iconCard
                                   atX:ix
                                     y:iy
                                 width:chipW];
   ix += chipW;
   _powerIconPopup = [self addIconPicker:@"Menu_Power"
-                                presets:@[
-                                  @[ @"", @"Bolt", @"bolt.fill" ],
-                                  @[ @"bolt", @"Line", @"bolt" ],
-                                  @[ @"bolt.circle.fill", @"Circle", @"bolt.circle.fill" ],
-                                  @[ @"flame.fill", @"Flame", @"flame.fill" ],
-                                  @[ @"powerplug.fill", @"Plug", @"powerplug.fill" ],
-                                  @[ @"none", @"None", @"" ],
-                                ]
+                            letterLabel:nil
                                      to:iconCard
                                     atX:ix
                                       y:iy
@@ -1743,20 +1823,69 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
 }
 
 - (void)iconChanged:(id)sender {
-  void (^updateIcon)(char *, NSPopUpButton *) = ^(char *dest, NSPopUpButton *p) {
-    NSString *val = p.selectedItem.representedObject ?: @"";
+  char *dest = NULL;
+  NSString *defaultSym = @"";
+  NSPopUpButton *popup = (NSPopUpButton *)sender;
+  if (sender == _cpuIconPopup) {
+    dest = g_config.cpu_icon;
+    defaultSym = @"cpu";
+  } else if (sender == _gpuIconPopup) {
+    dest = g_config.gpu_icon;
+    defaultSym = @"cube";
+  } else if (sender == _aneIconPopup) {
+    dest = g_config.ane_icon;
+    defaultSym = @"brain";
+  } else if (sender == _memIconPopup) {
+    dest = g_config.mem_icon;
+    defaultSym = @"memorychip";
+  } else if (sender == _powerIconPopup) {
+    dest = g_config.power_icon;
+    defaultSym = @"bolt.fill";
+  }
+  if (!dest)
+    return;
+
+  NSString *val = popup.selectedItem.representedObject ?: @"";
+  if ([val isEqualToString:@"__custom__"]) {
+    NSAlert *alert = [[NSAlert alloc] init];
+    alert.messageText = @"Custom SF Symbol";
+    alert.informativeText = @"Enter any macOS SF Symbol name (e.g. leaf.fill, paperplane.fill, pawprint.fill):";
+    [alert addButtonWithTitle:@"Apply"];
+    [alert addButtonWithTitle:@"Cancel"];
+    NSTextField *input = [[NSTextField alloc] initWithFrame:NSMakeRect(0, 0, 240, 24)];
+    input.placeholderString = @"e.g. leaf.fill";
+    if (dest[0] != '\0' && strcasecmp(dest, "letter") != 0 && strcasecmp(dest, "none") != 0) {
+      input.stringValue = [NSString stringWithUTF8String:dest];
+    }
+    alert.accessoryView = input;
+    [alert.window setInitialFirstResponder:input];
+    NSModalResponse resp = [alert runModal];
+    if (resp == NSAlertFirstButtonReturn) {
+      NSString *entered = [input.stringValue
+          stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+      if (entered.length > 0 &&
+          [NSImage imageWithSystemSymbolName:entered accessibilityDescription:nil] != nil) {
+        if ([entered isEqualToString:defaultSym]) {
+          dest[0] = '\0';
+        } else {
+          strlcpy(dest, [entered UTF8String], 48);
+        }
+      } else {
+        NSBeep();
+      }
+    }
+    selectIconPopup(popup, dest, defaultSym);
+    refreshAllMenuColors();
+    persistConfig();
+    return;
+  }
+
+  if ([val isEqualToString:defaultSym]) {
+    dest[0] = '\0';
+  } else {
     strlcpy(dest, [val UTF8String], 48);
-  };
-  if (sender == _cpuIconPopup)
-    updateIcon(g_config.cpu_icon, _cpuIconPopup);
-  if (sender == _gpuIconPopup)
-    updateIcon(g_config.gpu_icon, _gpuIconPopup);
-  if (sender == _aneIconPopup)
-    updateIcon(g_config.ane_icon, _aneIconPopup);
-  if (sender == _memIconPopup)
-    updateIcon(g_config.mem_icon, _memIconPopup);
-  if (sender == _powerIconPopup)
-    updateIcon(g_config.power_icon, _powerIconPopup);
+  }
+  selectIconPopup(popup, dest, defaultSym);
   refreshAllMenuColors();
   persistConfig();
 }
