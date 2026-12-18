@@ -3,6 +3,8 @@
 package app
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	ui "github.com/metaspartan/gotui/v5"
@@ -194,4 +196,48 @@ func TestCustomThemeGaugeFallback(t *testing.T) {
 			t.Errorf("unset cpu gauge = %v, want foreground fallback %v", cpu.BarColor, fg)
 		}
 	})
+}
+
+func TestHasCustomComponentColorsBandwidth(t *testing.T) {
+	if !hasCustomComponentColors(&CustomThemeConfig{Bandwidth: "#00FFAA"}) {
+		t.Fatal("hasCustomComponentColors returned false for theme with Bandwidth set")
+	}
+
+	cfgDir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	themeDir := filepath.Join(cfgDir, "mactop")
+	if err := os.MkdirAll(themeDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(themeDir, "theme.json"), []byte(`{"foreground":"#FFFFFF","bandwidth":"#00FFAA"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	savedChart := bandwidthHistoryChart
+	savedConfig := currentConfig
+	savedLight := IsLightMode
+	savedBracket := BracketColor
+	savedSecondary := SecondaryTextColor
+	savedTheme := ui.Theme
+	t.Cleanup(func() {
+		bandwidthHistoryChart = savedChart
+		currentConfig = savedConfig
+		IsLightMode = savedLight
+		BracketColor = savedBracket
+		SecondaryTextColor = savedSecondary
+		ui.Theme = savedTheme
+	})
+
+	bandwidthHistoryChart = w.NewStepChart()
+	appliedFg, _ := applyCustomThemeFile()
+	if !appliedFg {
+		t.Fatal("expected applyCustomThemeFile to apply foreground")
+	}
+	wantBW, err := ParseHexColor("#00FFAA")
+	if err != nil {
+		t.Fatalf("ParseHexColor: %v", err)
+	}
+	if bandwidthHistoryChart.BorderStyle.Fg != wantBW {
+		t.Fatalf("bandwidthHistoryChart.BorderStyle.Fg = %v, want %v", bandwidthHistoryChart.BorderStyle.Fg, wantBW)
+	}
 }

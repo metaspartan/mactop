@@ -843,7 +843,7 @@ func GetCurrentBgName() string {
 // hasCustomComponentColors returns true if any per-component color is specified.
 func hasCustomComponentColors(t *CustomThemeConfig) bool {
 	return t.CPU != "" || t.GPU != "" || t.Memory != "" || t.ANE != "" ||
-		t.Network != "" || t.Power != "" || t.Thunderbolt != "" ||
+		t.Bandwidth != "" || t.Network != "" || t.Power != "" || t.Thunderbolt != "" ||
 		t.ProcessList != "" || t.ProcessListDim != "" ||
 		t.ProcessListSelected != "" || t.SystemInfo != ""
 }
