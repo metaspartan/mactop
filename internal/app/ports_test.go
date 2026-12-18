@@ -204,6 +204,34 @@ func TestShouldCollectPorts(t *testing.T) {
 	}
 }
 
+func TestShouldCollectProcesses(t *testing.T) {
+	origLayout := currentConfig.DefaultLayout
+	origPID := filterPID
+	t.Cleanup(func() {
+		currentConfig.DefaultLayout = origLayout
+		filterPID = origPID
+	})
+
+	filterPID = 0
+	for _, layout := range []string{LayoutDefault, LayoutAlternative, LayoutMemory, LayoutHistory, LayoutTiny, LayoutNano} {
+		currentConfig.DefaultLayout = layout
+		if !shouldCollectProcesses() {
+			t.Fatalf("layout %q should collect processes", layout)
+		}
+	}
+	for _, layout := range []string{LayoutHistorySoC, LayoutHistorySoCMem, LayoutFan, LayoutInfo, LayoutPorts, LayoutGaugesOnly, LayoutSmall, LayoutMicro, LayoutPico} {
+		currentConfig.DefaultLayout = layout
+		if shouldCollectProcesses() {
+			t.Fatalf("layout %q should skip process collection", layout)
+		}
+	}
+	currentConfig.DefaultLayout = LayoutHistorySoC
+	filterPID = 42
+	if !shouldCollectProcesses() {
+		t.Fatal("explicit filterPID should always collect processes")
+	}
+}
+
 func TestCollectListeningPortsSmoke(t *testing.T) {
 	ports, err := collectListeningPorts()
 	if err != nil {

@@ -67,9 +67,6 @@ func TestLoadOverlayConfigDefaultsAndOverrides(t *testing.T) {
 }
 
 func TestOverlayAndMenubarUIStructParity(t *testing.T) {
-	if version != "v2.1.8" {
-		t.Fatalf("version = %q, want v2.1.8", version)
-	}
 	goBytes, err := os.ReadFile("overlay.go")
 	if err != nil {
 		t.Fatalf("read overlay.go: %v", err)

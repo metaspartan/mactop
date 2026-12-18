@@ -1440,15 +1440,14 @@ type GPUProcessStat struct {
 
 // GetGPUProcessStats returns per-process GPU statistics from IOKit AGXDeviceUserClient
 func GetGPUProcessStats() map[int]uint64 {
-	maxStats := 256
-	stats := make([]C.gpu_process_stat_t, maxStats)
+	var stats [256]C.gpu_process_stat_t
 
-	count := C.get_gpu_process_stats(&stats[0], C.int(maxStats))
+	count := C.get_gpu_process_stats(&stats[0], C.int(len(stats)))
 	if count <= 0 {
 		return nil
 	}
 
-	result := make(map[int]uint64)
+	result := make(map[int]uint64, int(count))
 	for i := 0; i < int(count); i++ {
 		pid := int(stats[i].pid)
 		gpuTime := uint64(stats[i].gpu_time_ns)

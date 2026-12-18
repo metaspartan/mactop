@@ -317,6 +317,8 @@ func getAllProcesses(systemGpuPercent float64) ([]ProcessMetrics, error) {
 }
 
 // updateProcessGPUMetrics calculates per-process GPU usage and updates process metrics
+var gpuMsPerSecScratch = make(map[int]float64)
+
 func updateProcessGPUMetrics(processes []ProcessMetrics, now time.Time, systemGpuPercent float64) {
 	gpuProcessStatsMutex.Lock()
 	defer gpuProcessStatsMutex.Unlock()
@@ -327,14 +329,14 @@ func updateProcessGPUMetrics(processes []ProcessMetrics, now time.Time, systemGp
 		gpuElapsed = 1
 	}
 
-	gpuMsPerSec := make(map[int]float64)
+	clear(gpuMsPerSecScratch)
 	var totalRawGpuMs float64
 	if currentGPUStats != nil && lastGPUProcessStats != nil {
 		for pid, currentTime := range currentGPUStats {
 			if prevTime, ok := lastGPUProcessStats[pid]; ok && currentTime >= prevTime {
 				deltaNs := currentTime - prevTime
 				gpuMs := float64(deltaNs) / gpuElapsed / 1_000_000
-				gpuMsPerSec[pid] = gpuMs
+				gpuMsPerSecScratch[pid] = gpuMs
 				totalRawGpuMs += gpuMs
 			}
 		}
@@ -348,7 +350,7 @@ func updateProcessGPUMetrics(processes []ProcessMetrics, now time.Time, systemGp
 	}
 
 	for i := range processes {
-		if gpuMs, ok := gpuMsPerSec[processes[i].PID]; ok {
+		if gpuMs, ok := gpuMsPerSecScratch[processes[i].PID]; ok {
 			processes[i].GPU = gpuMs * scaleFactor
 		}
 	}

@@ -670,6 +670,15 @@ func getNetDiskMetrics() NetDiskMetrics {
 }
 
 func collectNetDiskMetrics(done chan struct{}, netdiskMetricsChan chan NetDiskMetrics) {
+	sleepTimer := time.NewTimer(time.Hour)
+	if !sleepTimer.Stop() {
+		select {
+		case <-sleepTimer.C:
+		default:
+		}
+	}
+	defer sleepTimer.Stop()
+
 	for {
 		start := time.Now()
 
@@ -685,9 +694,18 @@ func collectNetDiskMetrics(done chan struct{}, netdiskMetricsChan chan NetDiskMe
 		elapsed := time.Since(start)
 		sleepTime := time.Duration(updateInterval)*time.Millisecond - elapsed
 		if sleepTime > 0 {
+			sleepTimer.Reset(sleepTime)
 			select {
-			case <-time.After(sleepTime):
+			case <-done:
+				return
+			case <-sleepTimer.C:
 			case <-interruptChan:
+				if !sleepTimer.Stop() {
+					select {
+					case <-sleepTimer.C:
+					default:
+					}
+				}
 			}
 		}
 	}
@@ -727,6 +745,15 @@ func collectMetrics(done chan struct{}, cpumetricsChan chan CPUMetrics, gpumetri
 		maxFP32TFLOPs = float64(sysInfo.GPUCoreCount) * float64(maxGPUFreq) * 0.000256
 	}
 
+	sleepTimer := time.NewTimer(time.Hour)
+	if !sleepTimer.Stop() {
+		select {
+		case <-sleepTimer.C:
+		default:
+		}
+	}
+	defer sleepTimer.Stop()
+
 	for {
 		start := time.Now()
 
@@ -763,15 +790,17 @@ func collectMetrics(done chan struct{}, cpumetricsChan chan CPUMetrics, gpumetri
 		}
 
 		tbNetStats := GetThunderboltNetStats()
-		publishPrometheusMetrics(prometheusMetricsSnapshot{
-			SystemInfo:   sysInfo,
-			CPUMetrics:   cpuMetrics,
-			GPUMetrics:   gpuMetrics,
-			Memory:       getMemoryMetrics(),
-			TBNetStats:   tbNetStats,
-			RDMAStatus:   rdmaStatus,
-			ThermalLevel: thermalLevel,
-		})
+		if prometheusPort != "" {
+			publishPrometheusMetrics(prometheusMetricsSnapshot{
+				SystemInfo:   sysInfo,
+				CPUMetrics:   cpuMetrics,
+				GPUMetrics:   gpuMetrics,
+				Memory:       getMemoryMetrics(),
+				TBNetStats:   tbNetStats,
+				RDMAStatus:   rdmaStatus,
+				ThermalLevel: thermalLevel,
+			})
+		}
 
 		if dispatchMetrics(done, cpumetricsChan, gpumetricsChan, tbNetStatsChan, triggerProcessCollectionChan, cpuMetrics, gpuMetrics, tbNetStats) {
 			return
@@ -796,9 +825,18 @@ func collectMetrics(done chan struct{}, cpumetricsChan chan CPUMetrics, gpumetri
 		elapsed := time.Since(start)
 		sleepTime := time.Duration(updateInterval)*time.Millisecond - elapsed
 		if sleepTime > 0 {
+			sleepTimer.Reset(sleepTime)
 			select {
-			case <-time.After(sleepTime):
+			case <-done:
+				return
+			case <-sleepTimer.C:
 			case <-interruptChan:
+				if !sleepTimer.Stop() {
+					select {
+					case <-sleepTimer.C:
+					default:
+					}
+				}
 			}
 		}
 	}
@@ -861,6 +899,19 @@ func shouldCollectPorts() bool {
 	return isPortsLayoutActive() || prometheusPort != ""
 }
 
+func shouldCollectProcesses() bool {
+	if filterPID > 0 {
+		return true
+	}
+	switch currentConfig.DefaultLayout {
+	case LayoutGaugesOnly, LayoutSmall, LayoutMicro, LayoutPico,
+		LayoutInfo, LayoutFan, LayoutHistorySoC, LayoutHistorySoCMem, LayoutPorts:
+		return false
+	default:
+		return true
+	}
+}
+
 func collectProcessMetrics(done chan struct{}, processMetricsChan chan []ProcessMetrics, portMetricsChan chan []PortMetrics, triggerChan chan struct{}) {
 	for {
 		select {
@@ -869,17 +920,31 @@ func collectProcessMetrics(done chan struct{}, processMetricsChan chan []Process
 		case <-triggerChan:
 			renderMutex.Lock()
 			sysPct := lastGPUMetrics.ActivePercent
-			renderMutex.Unlock()
-
-			if processes, err := getProcessList(sysPct); err == nil {
-				processMetricsChan <- processes
-			} else {
-				stderrLogger.Printf("Error getting process list: %v\n", err)
-			}
-
-			renderMutex.Lock()
+			collectProcs := shouldCollectProcesses()
 			collectPorts := shouldCollectPorts()
 			renderMutex.Unlock()
+
+			if collectProcs {
+				if processes, err := getProcessList(sysPct); err == nil {
+					select {
+					case <-done:
+						return
+					case processMetricsChan <- processes:
+					default:
+						select {
+						case <-processMetricsChan:
+						default:
+						}
+						select {
+						case processMetricsChan <- processes:
+						default:
+						}
+					}
+				} else {
+					stderrLogger.Printf("Error getting process list: %v\n", err)
+				}
+			}
+
 			if !collectPorts {
 				continue
 			}
