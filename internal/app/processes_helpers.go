@@ -104,10 +104,20 @@ func attemptKillProcess() {
 			if processList.SelectedRow > 0 {
 				processIndex := processList.SelectedRow - 1
 				if processIndex < len(ports) {
-					showKillModal(ports[processIndex].PID)
+					// Port rows carry no start time, so take it now.
+					pid := ports[processIndex].PID
+					if start, ok := processStartUsec(pid); ok {
+						showKillModal(pid, start)
+					}
 				}
 			}
 		}
+		return
+	}
+
+	// Layouts without a process list do not refresh lastProcesses, so there
+	// is no visible selection to act on.
+	if !shouldCollectProcesses() {
 		return
 	}
 
@@ -128,8 +138,8 @@ func attemptKillProcess() {
 		if processList.SelectedRow > 0 {
 			processIndex := processList.SelectedRow - 1
 			if processIndex < len(currentViewProcesses) {
-				pid := currentViewProcesses[processIndex].PID
-				showKillModal(pid)
+				selected := currentViewProcesses[processIndex]
+				showKillModal(selected.PID, selected.StartUsec)
 			}
 		}
 	}
