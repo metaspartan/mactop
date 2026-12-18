@@ -109,12 +109,24 @@ func TestOverlayAndMenubarUIStructParity(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read menubar.m: %v", err)
 	}
-	if !strings.Contains(string(mbGoBytes), "char bar_order[64];") {
-		t.Errorf("menubar.go missing bar_order")
+	for _, field := range []string{
+		"char bar_order[64];",
+		"char cpu_icon[48];",
+		"char gpu_icon[48];",
+		"char ane_icon[48];",
+		"char mem_icon[48];",
+		"char power_icon[48];",
+	} {
+		if !strings.Contains(string(mbGoBytes), field) {
+			t.Errorf("menubar.go missing %q", field)
+		}
+		if !strings.Contains(string(mbBytes), field) {
+			t.Errorf("menubar.m missing %q", field)
+		}
 	}
 	for _, needle := range []string{
-		"char bar_order[64];",
 		"MactopSettingsCardView",
+		"iconChanged:",
 		"NSSwitch",
 		"resetDefaults:",
 		`@"gearshape"`,

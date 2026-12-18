@@ -116,9 +116,13 @@ typedef struct {
   char mem_color[8];
   char label_color[8];
   char bar_order[64];
+  char cpu_icon[48];
+  char gpu_icon[48];
+  char ane_icon[48];
+  char mem_icon[48];
+  char power_icon[48];
 } menubar_config_t;
 
-// Go callback for persisting settings
 extern void GoSaveMenuBarConfig(
                                 int sparklineWidth, int sparklineHeight,
                                 int showCPU, int showGPU, int showANE,
@@ -131,7 +135,10 @@ extern void GoSaveMenuBarConfig(
                                 int colorGraphs,
                                 const char *cpuHex, const char *gpuHex,
                                 const char *aneHex, const char *memHex,
-                                const char *labelHex);
+                                const char *labelHex,
+                                const char *cpuIcon, const char *gpuIcon,
+                                const char *aneIcon, const char *memIcon,
+                                const char *powerIcon);
 
 // One row of the panel's process list, as GoMenuBarProcesses fills it.
 typedef struct {
@@ -174,6 +181,11 @@ static menubar_config_t g_config = {
     .mem_color = "",
     .label_color = "",
     .bar_order = "cpu,gpu,ane,memory",
+    .cpu_icon = "",
+    .gpu_icon = "",
+    .ane_icon = "",
+    .mem_icon = "",
+    .power_icon = "",
 };
 
 // ---- History ----
@@ -899,6 +911,11 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSColorWell *memColorWell;
 @property(strong) NSColorWell *labelColorWell;
 @property(strong) NSMutableArray<NSTextField *> *colorLabels;
+@property(strong) NSPopUpButton *cpuIconPopup;
+@property(strong) NSPopUpButton *gpuIconPopup;
+@property(strong) NSPopUpButton *aneIconPopup;
+@property(strong) NSPopUpButton *memIconPopup;
+@property(strong) NSPopUpButton *powerIconPopup;
 @end
 
 @implementation SettingsWindowController
@@ -1112,6 +1129,76 @@ static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
     _colorLabels = [NSMutableArray array];
   [_colorLabels addObject:label];
   return well;
+}
+
+- (NSPopUpButton *)addIconPicker:(NSString *)key
+                         presets:(NSArray<NSArray<NSString *> *> *)presets
+                              to:(NSView *)card
+                             atX:(CGFloat)x
+                               y:(CGFloat)y
+                           width:(CGFloat)chipW {
+  NSPopUpButton *popup = [[NSPopUpButton alloc]
+      initWithFrame:NSMakeRect(x + 4, y, chipW - 8, 24)
+          pullsDown:NO];
+  popup.controlSize = NSControlSizeSmall;
+  popup.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+  popup.target = self;
+  popup.action = @selector(iconChanged:);
+
+  for (NSArray<NSString *> *preset in presets) {
+    NSString *val = preset[0];
+    NSString *title = preset[1];
+    NSString *sym = preset[2];
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:title
+                                                  action:nil
+                                           keyEquivalent:@""];
+    item.representedObject = val;
+    if (sym.length > 0) {
+      NSImage *img = settingsSymbol(sym, 12, [NSColor labelColor]);
+      if (img)
+        item.image = img;
+    }
+    [popup.menu addItem:item];
+  }
+  [card addSubview:popup];
+
+  NSTextField *label =
+      [NSTextField labelWithString:settingsHeaderTitle(key)];
+  label.font = [NSFont systemFontOfSize:11 weight:NSFontWeightMedium];
+  label.textColor = [NSColor secondaryLabelColor];
+  label.alignment = NSTextAlignmentCenter;
+  label.lineBreakMode = NSLineBreakByTruncatingTail;
+  label.frame = NSMakeRect(x, y + 28, chipW, 16);
+  [card addSubview:label];
+  return popup;
+}
+
+static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
+                            NSString *defaultSym) {
+  NSString *cur =
+      (rawValue && rawValue[0]) ? [NSString stringWithUTF8String:rawValue] : @"";
+  if ([cur isEqualToString:defaultSym])
+    cur = @"";
+  for (NSInteger i = 0; i < popup.numberOfItems; i++) {
+    NSString *rep = [popup itemAtIndex:i].representedObject;
+    if ([rep isEqualToString:cur]) {
+      [popup selectItemAtIndex:i];
+      return;
+    }
+  }
+  if (cur.length > 0) {
+    NSMenuItem *custom = [[NSMenuItem alloc] initWithTitle:cur
+                                                    action:nil
+                                             keyEquivalent:@""];
+    custom.representedObject = cur;
+    NSImage *img = settingsSymbol(cur, 12, [NSColor labelColor]);
+    if (img)
+      custom.image = img;
+    [popup.menu addItem:custom];
+    [popup selectItem:custom];
+  } else {
+    [popup selectItemAtIndex:0];
+  }
 }
 
 - (NSSize)buildUI:(NSView *)view {
@@ -1342,7 +1429,97 @@ static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
                                      y:ccy
                                  width:chipW];
 
-  CGFloat footerY = colorY + colorCardH + 16;
+  CGFloat iconY = colorY + colorCardH + 16;
+  [self addSectionHeader:@"Menu_Icons"
+                  symbol:@"sparkles.rectangle.stack"
+                      to:view
+                     atX:leftX + 4
+                       y:iconY
+                   width:colorCardW];
+  iconY += 22;
+
+  CGFloat iconCardH = 66;
+  MactopSettingsCardView *iconCard = [[MactopSettingsCardView alloc]
+      initWithFrame:NSMakeRect(leftX, iconY, colorCardW, iconCardH)];
+  [view addSubview:iconCard];
+
+  CGFloat ix = 14;
+  CGFloat iy = 12;
+  _cpuIconPopup = [self addIconPicker:@"Menu_CPU"
+                              presets:@[
+                                @[ @"", @"Chip", @"cpu" ],
+                                @[ @"cpu.fill", @"Fill", @"cpu.fill" ],
+                                @[ @"square.grid.2x2", @"Cores", @"square.grid.2x2" ],
+                                @[ @"gauge.medium", @"Gauge", @"gauge.medium" ],
+                                @[ @"bolt.horizontal", @"Pulse", @"bolt.horizontal" ],
+                                @[ @"letter", @"Letter C", @"" ],
+                                @[ @"none", @"None", @"" ],
+                              ]
+                                   to:iconCard
+                                  atX:ix
+                                    y:iy
+                                width:chipW];
+  ix += chipW;
+  _gpuIconPopup = [self addIconPicker:@"Menu_GPU"
+                              presets:@[
+                                @[ @"", @"Cube", @"cube" ],
+                                @[ @"cube.fill", @"Fill", @"cube.fill" ],
+                                @[ @"sparkles", @"Spark", @"sparkles" ],
+                                @[ @"display", @"Display", @"display" ],
+                                @[ @"square.3.layers.3d", @"Layers", @"square.3.layers.3d" ],
+                                @[ @"letter", @"Letter G", @"" ],
+                                @[ @"none", @"None", @"" ],
+                              ]
+                                   to:iconCard
+                                  atX:ix
+                                    y:iy
+                                width:chipW];
+  ix += chipW;
+  _aneIconPopup = [self addIconPicker:@"Overlay_ANE"
+                              presets:@[
+                                @[ @"", @"Brain", @"brain" ],
+                                @[ @"brain.head.profile", @"Neural", @"brain.head.profile" ],
+                                @[ @"wand.and.stars", @"AI", @"wand.and.stars" ],
+                                @[ @"atom", @"Atom", @"atom" ],
+                                @[ @"bolt.circle", @"Engine", @"bolt.circle" ],
+                                @[ @"letter", @"Letter A", @"" ],
+                                @[ @"none", @"None", @"" ],
+                              ]
+                                   to:iconCard
+                                  atX:ix
+                                    y:iy
+                                width:chipW];
+  ix += chipW;
+  _memIconPopup = [self addIconPicker:@"Menu_RAM"
+                              presets:@[
+                                @[ @"", @"Chip", @"memorychip" ],
+                                @[ @"memorychip.fill", @"Fill", @"memorychip.fill" ],
+                                @[ @"internaldrive", @"Drive", @"internaldrive" ],
+                                @[ @"cylinder", @"Stack", @"cylinder" ],
+                                @[ @"square.stack.3d.up", @"Blocks", @"square.stack.3d.up" ],
+                                @[ @"letter", @"Letter M", @"" ],
+                                @[ @"none", @"None", @"" ],
+                              ]
+                                   to:iconCard
+                                  atX:ix
+                                    y:iy
+                                width:chipW];
+  ix += chipW;
+  _powerIconPopup = [self addIconPicker:@"Menu_Power"
+                                presets:@[
+                                  @[ @"", @"Bolt", @"bolt.fill" ],
+                                  @[ @"bolt", @"Line", @"bolt" ],
+                                  @[ @"bolt.circle.fill", @"Circle", @"bolt.circle.fill" ],
+                                  @[ @"flame.fill", @"Flame", @"flame.fill" ],
+                                  @[ @"powerplug.fill", @"Plug", @"powerplug.fill" ],
+                                  @[ @"none", @"None", @"" ],
+                                ]
+                                     to:iconCard
+                                    atX:ix
+                                      y:iy
+                                  width:chipW];
+
+  CGFloat footerY = iconY + iconCardH + 16;
   NSButton *resetBtn = [NSButton buttonWithTitle:localize(@"Menu_ResetDefaults")
                                           target:self
                                           action:@selector(resetDefaults:)];
@@ -1396,6 +1573,11 @@ static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
   g_config.mem_color[0] = '\0';
   g_config.label_color[0] = '\0';
   strlcpy(g_config.bar_order, "cpu,gpu,ane,memory", sizeof(g_config.bar_order));
+  g_config.cpu_icon[0] = '\0';
+  g_config.gpu_icon[0] = '\0';
+  g_config.ane_icon[0] = '\0';
+  g_config.mem_icon[0] = '\0';
+  g_config.power_icon[0] = '\0';
   [self syncUI];
   refreshAllMenuColors();
   persistConfig();
@@ -1463,6 +1645,11 @@ static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
   _aneColorWell.color = aneColor();
   _memColorWell.color = memColor();
   _labelColorWell.color = menuBarLabelColor();
+  selectIconPopup(_cpuIconPopup, g_config.cpu_icon, @"cpu");
+  selectIconPopup(_gpuIconPopup, g_config.gpu_icon, @"cube");
+  selectIconPopup(_aneIconPopup, g_config.ane_icon, @"brain");
+  selectIconPopup(_memIconPopup, g_config.mem_icon, @"memorychip");
+  selectIconPopup(_powerIconPopup, g_config.power_icon, @"bolt.fill");
 }
 
 - (void)syncColorWellsEnabled {
@@ -1551,6 +1738,25 @@ static NSImage *settingsSymbol(NSString *name, CGFloat pt, NSColor *tint) {
     updateColor(g_config.mem_color, _memColorWell.color);
   if (sender == _labelColorWell)
     updateColor(g_config.label_color, _labelColorWell.color);
+  refreshAllMenuColors();
+  persistConfig();
+}
+
+- (void)iconChanged:(id)sender {
+  void (^updateIcon)(char *, NSPopUpButton *) = ^(char *dest, NSPopUpButton *p) {
+    NSString *val = p.selectedItem.representedObject ?: @"";
+    strlcpy(dest, [val UTF8String], 48);
+  };
+  if (sender == _cpuIconPopup)
+    updateIcon(g_config.cpu_icon, _cpuIconPopup);
+  if (sender == _gpuIconPopup)
+    updateIcon(g_config.gpu_icon, _gpuIconPopup);
+  if (sender == _aneIconPopup)
+    updateIcon(g_config.ane_icon, _aneIconPopup);
+  if (sender == _memIconPopup)
+    updateIcon(g_config.mem_icon, _memIconPopup);
+  if (sender == _powerIconPopup)
+    updateIcon(g_config.power_icon, _powerIconPopup);
   refreshAllMenuColors();
   persistConfig();
 }
@@ -1658,9 +1864,45 @@ static BOOL drawStatusSymbol(NSString *name, NSRect box, CGFloat pointSize,
   return YES;
 }
 
-// The bars are labelled with system symbols instead of the letters C/G/A/M.
-// Returns nil when the symbol is unavailable, and the letter is drawn then.
+static const char *barIconSetting(NSString *label) {
+  if ([label isEqualToString:@"C"])
+    return g_config.cpu_icon;
+  if ([label isEqualToString:@"G"])
+    return g_config.gpu_icon;
+  if ([label isEqualToString:@"A"])
+    return g_config.ane_icon;
+  if ([label isEqualToString:@"M"])
+    return g_config.mem_icon;
+  return "";
+}
+
+static BOOL barIconHidden(NSString *label) {
+  const char *cfg = barIconSetting(label);
+  return cfg && strcasecmp(cfg, "none") == 0;
+}
+
+static CGFloat barLabelWidth(NSString *label, CGFloat fontSize) {
+  return barIconHidden(label) ? 0.0 : (fontSize + 4);
+}
+
+static NSString *powerIconName(void) {
+  if (g_config.power_icon[0] == '\0')
+    return @"bolt.fill";
+  if (strcasecmp(g_config.power_icon, "none") == 0)
+    return nil;
+  return [NSString stringWithUTF8String:g_config.power_icon];
+}
+
 static NSImage *barIcon(NSString *label, CGFloat pointSize) {
+  const char *cfg = barIconSetting(label);
+  if (cfg && cfg[0] != '\0') {
+    if (strcasecmp(cfg, "none") == 0 || strcasecmp(cfg, "letter") == 0)
+      return nil;
+    NSImage *custom =
+        statusSymbol([NSString stringWithUTF8String:cfg], pointSize);
+    if (custom)
+      return custom;
+  }
   static NSDictionary<NSString *, NSString *> *symbols = nil;
   if (!symbols) {
     symbols = @{
@@ -1772,24 +2014,21 @@ static void drawHBar(NSString *label, double pct, NSColor *color, CGFloat x,
     NSForegroundColorAttributeName : statusTextColor()
   };
   NSSize ls = [label sizeWithAttributes:la];
-  CGFloat labelW = ls.width + 4;
-
-  NSImage *icon = barIcon(label, fontSize);
-  if (icon) {
-    // Fit the symbol into a square the size of the slot the layout reserves
-    // for the label (fontSize + 4), so symbols of different proportions all
-    // leave the bar at the same place.
-    CGFloat box = fontSize + 2;
-    NSSize is = icon.size;
-    CGFloat k = MIN(1.0, MIN(box / is.width, box / is.height));
-    NSSize ds = NSMakeSize(is.width * k, is.height * k);
-    [icon drawInRect:NSMakeRect(x + (box - ds.width) / 2.0,
-                                barY + (barH - ds.height) / 2.0, ds.width,
-                                ds.height)];
-    labelW = fontSize + 4;
-  } else {
-    CGFloat ly = barY + (barH - ls.height) / 2.0 - 1;
-    [label drawAtPoint:NSMakePoint(x, ly) withAttributes:la];
+  CGFloat labelW = barLabelWidth(label, fontSize);
+  if (!barIconHidden(label)) {
+    NSImage *icon = barIcon(label, fontSize);
+    if (icon) {
+      CGFloat box = fontSize + 2;
+      NSSize is = icon.size;
+      CGFloat k = MIN(1.0, MIN(box / is.width, box / is.height));
+      NSSize ds = NSMakeSize(is.width * k, is.height * k);
+      [icon drawInRect:NSMakeRect(x + (box - ds.width) / 2.0,
+                                  barY + (barH - ds.height) / 2.0, ds.width,
+                                  ds.height)];
+    } else {
+      CGFloat ly = barY + (barH - ls.height) / 2.0 - 1;
+      [label drawAtPoint:NSMakePoint(x, ly) withAttributes:la];
+    }
   }
 
   CGFloat bx = x + labelW;
@@ -1935,10 +2174,11 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
   if (barH < 4)
     barH = 4;
   CGFloat barW = kStatusBarWidth;
-  CGFloat labelW = fontSize + 4;
   CGFloat percentW =
       g_config.show_percent ? percentColumnWidth(fontSize) : 0.0;
-  CGFloat sectionW = labelW + barW + percentW;
+  CGFloat gpuSectionW = barLabelWidth(@"G", fontSize) + barW + percentW;
+  CGFloat aneSectionW = barLabelWidth(@"A", fontSize) + barW + percentW;
+  CGFloat memSectionW = barLabelWidth(@"M", fontSize) + barW + percentW;
 
   // Split CPU bar: as wide as its cores need.
   BOOL splitCores = g_config.show_cpu && g_config.show_cpu_cores &&
@@ -1969,7 +2209,7 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                           ? clusterBars * barW + (clusterBars - 1) * kBarPartGap
                           : barW;
   CGFloat cpuBarH = barH;
-  CGFloat cpuSectionW = labelW + cpuBarW + percentW;
+  CGFloat cpuSectionW = barLabelWidth(@"C", fontSize) + cpuBarW + percentW;
 
   CGFloat textW = 0;
   // A bolt before the wattage, a little lower than the digits are tall.
@@ -2002,7 +2242,8 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                                       startingAtIndex:0]];
     // The spacing between sections is the configured one; the text only
     // keeps a hair of room on its left so it never touches a bar.
-    NSImage *bolt = statusSymbol(@"bolt.fill", powerFontSize - 2);
+    NSString *powerSym = powerIconName();
+    NSImage *bolt = powerSym ? statusSymbol(powerSym, powerFontSize - 2) : nil;
     if (bolt)
       powerIconW =
           ceil(statusSymbolFit(bolt, NSMakeSize(powerIconH, powerIconH)).width) +
@@ -2080,15 +2321,15 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
     sections++;
   }
   if (g_config.show_gpu) {
-    sectionsW += sectionW;
+    sectionsW += gpuSectionW;
     sections++;
   }
   if (g_config.show_ane) {
-    sectionsW += sectionW;
+    sectionsW += aneSectionW;
     sections++;
   }
   if (g_config.show_memory) {
-    sectionsW += sectionW;
+    sectionsW += memSectionW;
     sections++;
   }
   CGFloat totalW = sectionsW + (sections > 0 ? (sections - 1) * gap : 0) + 4;
@@ -2160,18 +2401,18 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
                g_config.show_percent, NULL, 0,
                (bar_base_t){gpuBase, NULL, g_config.gpu_area != 0});
       g_statusAreaGradient = NO;
-      x += sectionW + gap;
+      x += gpuSectionW + gap;
     } else if (item == 2 && g_config.show_ane) {
       drawHBar(@"A", ane, aneColor(), x, barY, barW, barH,
                g_config.show_percent, NULL, 0, kNoBarBase);
-      x += sectionW + gap;
+      x += aneSectionW + gap;
     } else if (item == 3 && g_config.show_memory) {
       g_statusFillOverride = memoryPressureColor();
       drawHBar(@"M", memPct, memColor(), x, barY, barW, barH,
                g_config.show_percent, NULL, 0,
                (bar_base_t){-1, NULL, NO, YES});
       g_statusFillOverride = nil;
-      x += sectionW + gap;
+      x += memSectionW + gap;
     }
   }
 
@@ -2209,8 +2450,9 @@ static NSImage *drawStatusBarImage(double cpu, double gpu, double ane,
     // Vertically center the text
     NSSize textSize = [wattStr sizeWithAttributes:wattAttrs];
     CGFloat ty = (h - textSize.height) / 2.0 - 1; // -1 optical adjustment
-    if (powerIconW > 0)
-      drawStatusSymbol(@"bolt.fill",
+    NSString *powerSym = powerIconName();
+    if (powerIconW > 0 && powerSym)
+      drawStatusSymbol(powerSym,
                        NSMakeRect(x + 2, (h - powerIconH) / 2.0, powerIconW - 1,
                                   powerIconH),
                        powerFontSize - 2, 0, NSCompositingOperationSourceOver);
@@ -3203,7 +3445,8 @@ static void persistConfig(void) {
             g_config.item_spacing, g_config.system_colors,
             g_config.color_graphs, g_config.cpu_color,
             g_config.gpu_color, g_config.ane_color, g_config.mem_color,
-            g_config.label_color);
+            g_config.label_color, g_config.cpu_icon, g_config.gpu_icon,
+            g_config.ane_icon, g_config.mem_icon, g_config.power_icon);
       });
 }
 
