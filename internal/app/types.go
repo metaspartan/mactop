@@ -95,6 +95,7 @@ type ProcessMetrics struct {
 	VSZ, RSS                                 int64
 	User, TTY, State, Started, Time, Command string
 	LastUpdated                              time.Time
+	StartUsec                                int64 // start time in µs since the epoch; with PID it identifies the process
 }
 
 type MemoryMetrics struct {

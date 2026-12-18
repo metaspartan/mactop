@@ -14,6 +14,11 @@ static inline time_t get_proc_starttime(struct kinfo_proc *kp) {
     return kp->kp_proc.p_un.__p_starttime.tv_sec;
 }
 
+static inline int64_t get_proc_start_usec(struct kinfo_proc *kp) {
+    struct timeval tv = kp->kp_proc.p_un.__p_starttime;
+    return (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
+}
+
 extern kern_return_t vm_deallocate(vm_map_t target_task, vm_address_t address, vm_size_t size);
 */
 import "C"
@@ -201,6 +206,7 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 		Started:     "",
 		Time:        timeStr,
 		LastUpdated: now,
+		StartUsec:   int64(C.get_proc_start_usec(kp)),
 	}
 	return pm, pid, newState, true
 }
@@ -754,9 +760,24 @@ func updateKillModal() {
 	}
 }
 
-func showKillModal(pid int) {
+// processStartUsec returns when the process now holding pid started, in µs
+// since the epoch, and false if there is no such process.
+func processStartUsec(pid int) (int64, bool) {
+	mib := []C.int{C.CTL_KERN, C.KERN_PROC, C.KERN_PROC_PID, C.int(pid)}
+	var kp C.struct_kinfo_proc
+	size := C.size_t(C.sizeof_struct_kinfo_proc)
+	if ret, _ := C.sysctl(&mib[0], 4, unsafe.Pointer(&kp), &size, nil, 0); ret != 0 || size == 0 {
+		return 0, false
+	}
+	return int64(C.get_proc_start_usec(&kp)), true
+}
+
+// showKillModal asks to confirm killing the process that had pid and started
+// at startUsec; executeKill signals nothing else.
+func showKillModal(pid int, startUsec int64) {
 	killPending = true
 	killPID = pid
+	killStartUsec = startUsec
 	confirmModal.ActiveButtonIndex = 1
 
 	if len(confirmModal.Buttons) >= 2 {
@@ -800,7 +821,11 @@ func handleKillPending(e ui.Event) {
 }
 
 func executeKill() {
-	if err := syscall.Kill(killPID, syscall.SIGTERM); err == nil {
+	// The list or the modal may be old by now: do not signal a process that
+	// took over the PID of the one that was picked.
+	if start, ok := processStartUsec(killPID); !ok || start != killStartUsec {
+		stderrLogger.Printf("Not killing PID %d: the selected process has exited\n", killPID)
+	} else if err := syscall.Kill(killPID, syscall.SIGTERM); err == nil {
 		stderrLogger.Printf("Sent SIGTERM to PID %d\n", killPID)
 
 		if procs, err := getProcessList(lastGPUMetrics.ActivePercent); err == nil {

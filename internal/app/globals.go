@@ -156,6 +156,7 @@ var (
 	netDiskMutex       sync.Mutex
 	killPending        bool
 	killPID            int
+	killStartUsec      int64
 	currentUser        string
 	lastProcesses      []ProcessMetrics
 	networkUnit        string
