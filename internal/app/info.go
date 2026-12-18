@@ -18,6 +18,32 @@ import (
 // ANEClusterActive's IORegistry duty cycle is the meaningful signal. Mirrors
 // shouldRenderDualANEClusters so the info panel, gauge, and chart agree on when
 // to split clusters. Returns the list unchanged otherwise.
+func hasGPUNeuralAccelerators(modelName string) bool {
+	lower := strings.ToLower(modelName)
+	idx := strings.Index(lower, "apple m")
+	if idx < 0 {
+		return false
+	}
+	rest := lower[idx+len("apple m"):]
+	gen := 0
+	digits := 0
+	for i := 0; i < len(rest); i++ {
+		if rest[i] < '0' || rest[i] > '9' {
+			break
+		}
+		gen = gen*10 + int(rest[i]-'0')
+		digits++
+	}
+	return digits > 0 && gen >= 5
+}
+
+func estimateNAXFP16TFLOPs(modelName string, fp32TFLOPs float64) float64 {
+	if fp32TFLOPs <= 0 || !hasGPUNeuralAccelerators(modelName) {
+		return 0
+	}
+	return fp32TFLOPs * 4
+}
+
 func insertANEClusterLine(infoLines []string, formatLine func(string, string) string) []string {
 	if !shouldRenderDualANEClusters(lastCPUMetrics) {
 		return infoLines
@@ -114,7 +140,11 @@ func buildInfoLines(themeColor string) []string {
 			if maxFreq > 0 && gpuCores > 0 {
 				fp32TFLOPs := float64(gpuCores) * float64(maxFreq) * 0.000256
 				fp16TFLOPs := fp32TFLOPs * 2
-				return fmt.Sprintf(i18n.T("Info_TFLOPsValue"), fp32TFLOPs, fp16TFLOPs)
+				base := fmt.Sprintf(i18n.T("Info_TFLOPsValue"), fp32TFLOPs, fp16TFLOPs)
+				if naxFP16 := estimateNAXFP16TFLOPs(appleSiliconModel.Name, fp32TFLOPs); naxFP16 > 0 {
+					return fmt.Sprintf("%s | %.1f NAX FP16", base, naxFP16)
+				}
+				return base
 			}
 			return i18n.T("Info_NotAvailable")
 		}()),

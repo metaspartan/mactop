@@ -26,7 +26,7 @@ func init() {
 }
 
 var (
-	version                                                     = "v2.1.7"
+	version                                                     = "v2.1.8"
 	cpuGauge, gpuGauge, memoryGauge, aneGauge                   *w.Gauge
 	mainBlock                                                   *ui.Block
 	modelText, PowerChart, NetworkInfo, helpText, infoParagraph *w.Paragraph
@@ -122,25 +122,29 @@ var (
 	headlessPretty   bool
 	headlessCount    int
 	headlessFormat   string
-	menubar          bool    // Run as menu bar status item
-	noTUI            bool    // With menubar/overlay: run them without the terminal UI
-	filterPID        int     // Monitor a specific process by PID (0 = all)
-	cliFgColor       string  // Foreground color from --foreground flag (used for = assignments)
-	cliBgColor       string  // Background color from --bg flag
-	cliLanguage      string  // Language override flag
-	resolvedLanguage string  // Final resolved language (CLI > env > config > system)
-	fanControl       bool    // Enable interactive fan speed control (requires --fan-control flag)
-	fanSetSpec       string  // --fan-set: one-shot headless fan target (RPM, NN%, min, max, auto)
-	fanSetID         int     // --fan-id: fan targeted by --fan-set (-1 = all fans)
-	fanAutoFlag      bool    // --fan-auto: one-shot restore of automatic fan control
-	fanStatusFlag    bool    // --fan-status: one-shot fan state JSON dump
-	overlay          bool    // Show floating overlay HUD window
-	overlayWorker    bool    // Hidden: run as overlay worker process
-	overlaySections  string  // Comma-separated visible sections for overlay
-	overlayOpacity   float64 // Overlay window opacity (0.15-1.0)
-	dumpTemps        bool    // Diagnostic: dump all SMC temperature keys
-	dumpDebug        bool    // Diagnostic: dump IOReport/HID/SMC/NVMe debug info
-	dumpFPS          bool    // Diagnostic: dump CGDisplayStream FPS info
+	menubar          bool   // Run as menu bar status item
+	noTUI            bool   // With menubar/overlay: run them without the terminal UI
+	filterPID        int    // Monitor a specific process by PID (0 = all)
+	cliFgColor       string // Foreground color from --foreground flag (used for = assignments)
+	cliBgColor       string // Background color from --bg flag
+	cliLanguage      string // Language override flag
+	resolvedLanguage string // Final resolved language (CLI > env > config > system)
+	fanControl       bool   // Enable interactive fan speed control (requires --fan-control flag)
+	fanSetSpec       string // --fan-set: one-shot headless fan target (RPM, NN%, min, max, auto)
+	fanSetID         int    // --fan-id: fan targeted by --fan-set (-1 = all fans)
+	fanAutoFlag      bool   // --fan-auto: one-shot restore of automatic fan control
+	fanStatusFlag    bool   // --fan-status: one-shot fan state JSON dump
+	overlay          bool   // Show floating overlay HUD window
+	overlayWorker    bool   // Hidden: run as overlay worker process
+	overlaySections  string
+	overlayOpacity   float64
+	overlayTheme     string
+	overlayStyle     string
+	overlayScale     string
+	overlayPosition  string
+	dumpTemps        bool // Diagnostic: dump all SMC temperature keys
+	dumpDebug        bool // Diagnostic: dump IOReport/HID/SMC/NVMe debug info
+	dumpFPS          bool // Diagnostic: dump CGDisplayStream FPS info
 	interruptChan    = make(chan struct{}, 10)
 
 	cachedTermWidth    int
@@ -152,6 +156,7 @@ var (
 	netDiskMutex       sync.Mutex
 	killPending        bool
 	killPID            int
+	killStartUsec      int64
 	currentUser        string
 	lastProcesses      []ProcessMetrics
 	networkUnit        string

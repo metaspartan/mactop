@@ -84,8 +84,15 @@ typedef struct {
   int show_network;
   int show_gpu_freq;
   double opacity;
-  char collapsed_sections[256]; // comma-separated ordered section names
-  char expanded_order[512];     // comma-separated ordered section names
+  char theme[16];
+  char style[16];
+  char scale[16];
+  char position[16];
+  int show_sparklines;
+  int show_header;
+  int lock_position;
+  char collapsed_sections[256];
+  char expanded_order[512];
   char label_fps[32];
   char label_frame[32];
   char label_cpu[32];
@@ -182,6 +189,13 @@ static overlay_config_t g_overlay_config = {
     .show_network = 1,
     .show_gpu_freq = 1,
     .opacity = 0.88,
+    .theme = "glass",
+    .style = "glass",
+    .scale = "normal",
+    .position = "top-left",
+    .show_sparklines = 1,
+    .show_header = 1,
+    .lock_position = 0,
     .collapsed_sections = "fps,frame,cpu,gpu,memory",
     .expanded_order = "fps,frame,cpu,gpu,ane,memory,swap,power,bandwidth,gpu_freq,temps,thermal,fans,network",
     .label_fps = "FPS",
@@ -203,13 +217,26 @@ static overlay_config_t g_overlay_config = {
 static overlay_metrics_t g_overlay_metrics;
 static double cpuSparkHistory[OVERLAY_SPARKLINE_HISTORY] = {0};
 static double gpuSparkHistory[OVERLAY_SPARKLINE_HISTORY] = {0};
+static double aneSparkHistory[OVERLAY_SPARKLINE_HISTORY] = {0};
 static double fpsSparkHistory[OVERLAY_SPARKLINE_HISTORY] = {0};
 static double frameIntSparkHistory[OVERLAY_SPARKLINE_HISTORY] = {0};
 static BOOL g_overlay_expanded = NO;
 static BOOL g_showSettings = NO;
+static int g_settingsTab = 0;
 
-// Gear icon hit rect (set during drawRect, tested in mouseDown)
 static NSRect g_gearHitRect = {0};
+static NSRect g_settingsResetRect = {0};
+static NSRect g_settingsTabRects[2];
+static NSRect g_themePillRects[6];
+static NSRect g_stylePillRects[2];
+static NSRect g_scalePillRects[3];
+static NSRect g_posPillRects[4];
+static NSRect g_opacityBarRect = {0};
+static NSRect g_sparkToggleRect = {0};
+static NSRect g_headerToggleRect = {0};
+static BOOL g_opacityDragging = NO;
+static NSVisualEffectView *g_bgEffectView = nil;
+static NSView *g_bgTintView = nil;
 
 // Settings panel: which collapsed sections are toggled
 // We track the full set: user toggles these, and on save we rebuild collapsed_sections
@@ -402,18 +429,26 @@ static void saveSettingsToConfig(void) {
   parseSectionList(g_overlay_config.collapsed_sections, g_collapsedSections, &g_collapsedCount);
   parseSectionList(g_overlay_config.expanded_order, g_expandedSections, &g_expandedCount);
 
-  // Write to ~/.mactop/config.json
-  const char *home = getenv("HOME");
-  if (!home) return;
+  NSString *configDirStr = nil;
+  const char *xdg = getenv("XDG_CONFIG_HOME");
+  if (xdg && xdg[0] == '/') {
+    configDirStr =
+        [[NSString stringWithUTF8String:xdg] stringByAppendingPathComponent:@"mactop"];
+  } else {
+    const char *home = getenv("HOME");
+    if (!home)
+      return;
+    configDirStr = [[NSString stringWithUTF8String:home]
+        stringByAppendingPathComponent:@".mactop"];
+  }
+  [[NSFileManager defaultManager] createDirectoryAtPath:configDirStr
+                            withIntermediateDirectories:YES
+                                             attributes:nil
+                                                  error:nil];
+  NSString *configPathStr =
+      [configDirStr stringByAppendingPathComponent:@"config.json"];
 
-  char configDir[512], configPath[512];
-  snprintf(configDir, sizeof(configDir), "%s/.mactop", home);
-  snprintf(configPath, sizeof(configPath), "%s/config.json", configDir);
-  mkdir(configDir, 0755);
-
-  // Read existing config
-  NSData *existingData = [NSData dataWithContentsOfFile:
-      [NSString stringWithUTF8String:configPath]];
+  NSData *existingData = [NSData dataWithContentsOfFile:configPathStr];
   NSMutableDictionary *config;
   if (existingData) {
     config = [NSJSONSerialization JSONObjectWithData:existingData options:NSJSONReadingMutableContainers error:nil];
@@ -438,13 +473,23 @@ static void saveSettingsToConfig(void) {
   overlayDict[@"collapsed_sections"] = collapsedArr;
   overlayDict[@"expanded_order"] = expandedArr;
   overlayDict[@"opacity"] = @(g_overlay_config.opacity);
+  overlayDict[@"theme"] =
+      [NSString stringWithUTF8String:g_overlay_config.theme[0] ? g_overlay_config.theme : "glass"];
+  overlayDict[@"style"] =
+      [NSString stringWithUTF8String:g_overlay_config.style[0] ? g_overlay_config.style : "glass"];
+  overlayDict[@"scale"] =
+      [NSString stringWithUTF8String:g_overlay_config.scale[0] ? g_overlay_config.scale : "normal"];
+  overlayDict[@"position"] =
+      [NSString stringWithUTF8String:g_overlay_config.position[0] ? g_overlay_config.position : "top-left"];
+  overlayDict[@"show_sparklines"] = @(g_overlay_config.show_sparklines != 0);
+  overlayDict[@"show_header"] = @(g_overlay_config.show_header != 0);
+  overlayDict[@"lock_position"] = @(g_overlay_config.lock_position != 0);
   config[@"overlay"] = overlayDict;
 
-  // Write back
   NSData *jsonData = [NSJSONSerialization dataWithJSONObject:config
       options:NSJSONWritingPrettyPrinted | NSJSONWritingSortedKeys error:nil];
   if (jsonData) {
-    [jsonData writeToFile:[NSString stringWithUTF8String:configPath] atomically:YES];
+    [jsonData writeToFile:configPathStr atomically:YES];
   }
 }
 
@@ -676,36 +721,234 @@ static OverlayContentView *g_contentView = nil;
 
 // ---------- Color helpers ----------
 
-// Neon green terminal aesthetic
+static const char *const kThemeIds[6] = {
+    "glass", "matrix", "cyan", "amber", "rose", "mono"};
+static const char *const kThemeLabels[6] = {
+    "Glass", "Matrix", "Cyan", "Amber", "Rose", "Mono"};
+static const char *const kStyleIds[2] = {"glass", "solid"};
+static const char *const kStyleLabels[2] = {"Glass", "Solid"};
+static const char *const kScaleIds[3] = {"compact", "normal", "large"};
+static const char *const kScaleLabels[3] = {"Compact", "Normal", "Large"};
+static const char *const kPosIds[4] = {
+    "top-left", "top-right", "bottom-left", "bottom-right"};
+static const char *const kPosLabels[4] = {"TL", "TR", "BL", "BR"};
+
+static NSColor *overlaySwatchColor(int idx) {
+  switch (idx) {
+  case 0:
+    return [NSColor colorWithSRGBRed:0.32 green:0.65 blue:1.0 alpha:1.0];
+  case 1:
+    return [NSColor colorWithSRGBRed:0.15 green:1.0 blue:0.30 alpha:1.0];
+  case 2:
+    return [NSColor colorWithSRGBRed:0.20 green:0.90 blue:1.0 alpha:1.0];
+  case 3:
+    return [NSColor colorWithSRGBRed:1.0 green:0.72 blue:0.20 alpha:1.0];
+  case 4:
+    return [NSColor colorWithSRGBRed:1.0 green:0.42 blue:0.58 alpha:1.0];
+  default:
+    return [NSColor colorWithWhite:0.88 alpha:1.0];
+  }
+}
+
+static int overlayThemeIndex(void) {
+  for (int i = 0; i < 6; i++) {
+    if (strcmp(g_overlay_config.theme, kThemeIds[i]) == 0)
+      return i;
+  }
+  return 0;
+}
+
+static BOOL overlayIsGlassStyle(void) {
+  return strcmp(g_overlay_config.style, "solid") != 0;
+}
+
+static CGFloat overlayScaleFactor(void) {
+  if (strcmp(g_overlay_config.scale, "compact") == 0)
+    return 0.86;
+  if (strcmp(g_overlay_config.scale, "large") == 0)
+    return 1.14;
+  return 1.0;
+}
+
+static CGFloat overlayTargetWidth(void) {
+  if (strcmp(g_overlay_config.scale, "compact") == 0)
+    return 370;
+  if (strcmp(g_overlay_config.scale, "large") == 0)
+    return 486;
+  return 424;
+}
+
 static NSColor *overlayNeonGreen(void) {
-  return [NSColor colorWithRed:0.15 green:1.0 blue:0.30 alpha:1.0];
+  switch (overlayThemeIndex()) {
+  case 0:
+    return [NSColor colorWithSRGBRed:0.95 green:0.96 blue:0.98 alpha:0.96];
+  case 1:
+    return [NSColor colorWithSRGBRed:0.15 green:1.0 blue:0.30 alpha:1.0];
+  case 2:
+    return [NSColor colorWithSRGBRed:0.22 green:0.92 blue:1.0 alpha:1.0];
+  case 3:
+    return [NSColor colorWithSRGBRed:1.0 green:0.75 blue:0.24 alpha:1.0];
+  case 4:
+    return [NSColor colorWithSRGBRed:1.0 green:0.48 blue:0.62 alpha:1.0];
+  default:
+    return [NSColor colorWithWhite:0.93 alpha:1.0];
+  }
+}
+static NSColor *overlayAccentPrimary(void) {
+  int idx = overlayThemeIndex();
+  if (idx == 0)
+    return [NSColor colorWithSRGBRed:0.32 green:0.65 blue:1.0 alpha:1.0];
+  return overlaySwatchColor(idx);
 }
 static NSColor *overlayAccentGreen(void) {
-  return overlayNeonGreen();
+  if (overlayThemeIndex() == 0)
+    return [NSColor colorWithSRGBRed:0.24 green:0.84 blue:0.46 alpha:1.0];
+  if (overlayThemeIndex() == 5)
+    return [NSColor colorWithWhite:0.86 alpha:1.0];
+  return [NSColor colorWithSRGBRed:0.18 green:0.92 blue:0.38 alpha:1.0];
 }
 static NSColor *overlayAccentOrange(void) {
-  return [NSColor colorWithRed:1.0 green:0.65 blue:0.10 alpha:1.0];
+  if (overlayThemeIndex() == 5)
+    return [NSColor colorWithWhite:0.72 alpha:1.0];
+  return [NSColor colorWithSRGBRed:1.0 green:0.60 blue:0.18 alpha:1.0];
 }
 static NSColor *overlayAccentCyan(void) {
-  return [NSColor colorWithRed:0.20 green:0.95 blue:0.95 alpha:1.0];
+  if (overlayThemeIndex() == 5)
+    return [NSColor colorWithWhite:0.80 alpha:1.0];
+  return [NSColor colorWithSRGBRed:0.16 green:0.84 blue:0.78 alpha:1.0];
 }
 static NSColor *overlayAccentPurple(void) {
-  return [NSColor colorWithRed:0.75 green:0.45 blue:1.0 alpha:1.0];
+  if (overlayThemeIndex() == 5)
+    return [NSColor colorWithWhite:0.66 alpha:1.0];
+  return [NSColor colorWithSRGBRed:0.66 green:0.52 blue:1.0 alpha:1.0];
 }
 static NSColor *overlayAccentRed(void) {
-  return [NSColor colorWithRed:1.0 green:0.25 blue:0.20 alpha:1.0];
+  return [NSColor colorWithSRGBRed:1.0 green:0.32 blue:0.28 alpha:1.0];
 }
 static NSColor *overlayAccentYellow(void) {
-  return [NSColor colorWithRed:1.0 green:0.92 blue:0.20 alpha:1.0];
+  if (overlayThemeIndex() == 5)
+    return [NSColor colorWithWhite:0.88 alpha:1.0];
+  return [NSColor colorWithSRGBRed:1.0 green:0.84 blue:0.24 alpha:1.0];
 }
 static NSColor *overlayAccentBlue(void) {
-  return [NSColor colorWithRed:0.30 green:0.60 blue:1.0 alpha:1.0];
+  if (overlayThemeIndex() == 5)
+    return [NSColor colorWithWhite:0.76 alpha:1.0];
+  return [NSColor colorWithSRGBRed:0.32 green:0.65 blue:1.0 alpha:1.0];
 }
 static NSColor *overlayDimText(void) {
-  return [NSColor colorWithRed:0.10 green:0.75 blue:0.22 alpha:1.0];
+  switch (overlayThemeIndex()) {
+  case 0:
+    return [NSColor colorWithWhite:0.72 alpha:0.90];
+  case 1:
+    return [NSColor colorWithSRGBRed:0.10 green:0.75 blue:0.22 alpha:1.0];
+  case 2:
+    return [NSColor colorWithSRGBRed:0.16 green:0.68 blue:0.78 alpha:1.0];
+  case 3:
+    return [NSColor colorWithSRGBRed:0.78 green:0.58 blue:0.18 alpha:1.0];
+  case 4:
+    return [NSColor colorWithSRGBRed:0.78 green:0.38 blue:0.50 alpha:1.0];
+  default:
+    return [NSColor colorWithWhite:0.58 alpha:1.0];
+  }
 }
 static NSColor *overlayBrightText(void) {
   return overlayNeonGreen();
+}
+
+static void applyOverlayAppearance(void) {
+  if (!g_overlayWindow)
+    return;
+  NSWindow *win = (NSWindow *)g_overlayWindow;
+  win.alphaValue = g_overlay_config.opacity;
+  BOOL glass = overlayIsGlassStyle();
+  if (g_bgEffectView) {
+    g_bgEffectView.state = glass ? NSVisualEffectStateActive
+                                 : NSVisualEffectStateInactive;
+    g_bgEffectView.layer.cornerRadius = 16.0;
+    g_bgEffectView.layer.borderWidth = 1.0;
+    NSColor *border =
+        (overlayThemeIndex() == 0)
+            ? [NSColor colorWithWhite:1.0 alpha:glass ? 0.18 : 0.12]
+            : [overlayAccentPrimary() colorWithAlphaComponent:glass ? 0.34 : 0.28];
+    g_bgEffectView.layer.borderColor = [border CGColor];
+  }
+  if (g_bgTintView) {
+    NSColor *fill =
+        glass ? [NSColor colorWithSRGBRed:0.06 green:0.06 blue:0.08 alpha:0.34]
+              : [NSColor colorWithSRGBRed:0.05 green:0.05 blue:0.07 alpha:0.94];
+    g_bgTintView.layer.backgroundColor = [fill CGColor];
+  }
+}
+
+static void snapOverlayToPosition(void) {
+  if (!g_overlayWindow)
+    return;
+  NSWindow *win = (NSWindow *)g_overlayWindow;
+  NSScreen *screen = win.screen ?: [NSScreen mainScreen];
+  NSRect sf = screen.visibleFrame;
+  NSRect frame = win.frame;
+  CGFloat pad = 16.0;
+  if (strcmp(g_overlay_config.position, "top-right") == 0) {
+    frame.origin.x = NSMaxX(sf) - frame.size.width - pad;
+    frame.origin.y = NSMaxY(sf) - frame.size.height - pad;
+  } else if (strcmp(g_overlay_config.position, "bottom-left") == 0) {
+    frame.origin.x = NSMinX(sf) + pad;
+    frame.origin.y = NSMinY(sf) + pad;
+  } else if (strcmp(g_overlay_config.position, "bottom-right") == 0) {
+    frame.origin.x = NSMaxX(sf) - frame.size.width - pad;
+    frame.origin.y = NSMinY(sf) + pad;
+  } else {
+    frame.origin.x = NSMinX(sf) + pad;
+    frame.origin.y = NSMaxY(sf) - frame.size.height - pad;
+  }
+  [win setFrameOrigin:frame.origin];
+}
+
+static void resetOverlayDefaults(void) {
+  g_overlay_config.opacity = 0.88;
+  strlcpy(g_overlay_config.theme, "glass", sizeof(g_overlay_config.theme));
+  strlcpy(g_overlay_config.style, "glass", sizeof(g_overlay_config.style));
+  strlcpy(g_overlay_config.scale, "normal", sizeof(g_overlay_config.scale));
+  strlcpy(g_overlay_config.position, "top-left",
+          sizeof(g_overlay_config.position));
+  g_overlay_config.show_sparklines = 1;
+  g_overlay_config.show_header = 1;
+  g_overlay_config.lock_position = 0;
+  strlcpy(g_overlay_config.collapsed_sections, "fps,frame,cpu,gpu,memory",
+          sizeof(g_overlay_config.collapsed_sections));
+  strlcpy(g_overlay_config.expanded_order,
+          "fps,frame,cpu,gpu,ane,memory,swap,power,bandwidth,gpu_freq,temps,"
+          "thermal,fans,network",
+          sizeof(g_overlay_config.expanded_order));
+  parseSectionList(g_overlay_config.collapsed_sections, g_collapsedSections,
+                   &g_collapsedCount);
+  parseSectionList(g_overlay_config.expanded_order, g_expandedSections,
+                   &g_expandedCount);
+  initSettingsFromConfig();
+  applyOverlayAppearance();
+  snapOverlayToPosition();
+}
+
+static NSImage *overlaySymbol(NSString *name, CGFloat pt, NSColor *tint) {
+  if (@available(macOS 11.0, *)) {
+    NSImage *img = [NSImage imageWithSystemSymbolName:name
+                             accessibilityDescription:nil];
+    if (!img)
+      return nil;
+    NSImageSymbolConfiguration *cfg = [NSImageSymbolConfiguration
+        configurationWithPointSize:pt
+                            weight:NSFontWeightMedium];
+    img = [img imageWithSymbolConfiguration:cfg];
+    if (tint) {
+      if (@available(macOS 12.0, *)) {
+        img = [img imageWithSymbolConfiguration:
+                       [NSImageSymbolConfiguration
+                           configurationWithHierarchicalColor:tint]];
+      }
+    }
+    return img;
+  }
+  return nil;
 }
 
 // ---------- Throughput formatter ----------
@@ -779,16 +1022,87 @@ static NSInteger g_opacityFlashCountdown = 0; // Show opacity indicator for N fr
     return;
   }
 
-  // Settings panel interactions
   if (g_showSettings) {
-    // Done button
     if (NSPointInRect(pt, g_settingsDoneRect)) {
       saveSettingsToConfig();
       g_showSettings = NO;
       updateOverlayMetrics(&g_overlay_metrics);
       return;
     }
-    // Check drag handles first (takes priority over checkbox toggles)
+    if (NSPointInRect(pt, g_settingsResetRect)) {
+      resetOverlayDefaults();
+      saveSettingsToConfig();
+      updateOverlayMetrics(&g_overlay_metrics);
+      return;
+    }
+    for (int i = 0; i < 6; i++) {
+      if (NSPointInRect(pt, g_themePillRects[i])) {
+        strlcpy(g_overlay_config.theme, kThemeIds[i],
+                sizeof(g_overlay_config.theme));
+        applyOverlayAppearance();
+        saveSettingsToConfig();
+        [self setNeedsDisplay:YES];
+        return;
+      }
+    }
+    for (int i = 0; i < 2; i++) {
+      if (NSPointInRect(pt, g_stylePillRects[i])) {
+        strlcpy(g_overlay_config.style, kStyleIds[i],
+                sizeof(g_overlay_config.style));
+        applyOverlayAppearance();
+        saveSettingsToConfig();
+        [self setNeedsDisplay:YES];
+        return;
+      }
+    }
+    for (int i = 0; i < 3; i++) {
+      if (NSPointInRect(pt, g_scalePillRects[i])) {
+        strlcpy(g_overlay_config.scale, kScaleIds[i],
+                sizeof(g_overlay_config.scale));
+        saveSettingsToConfig();
+        updateOverlayMetrics(&g_overlay_metrics);
+        return;
+      }
+    }
+    for (int i = 0; i < 4; i++) {
+      if (NSPointInRect(pt, g_posPillRects[i])) {
+        strlcpy(g_overlay_config.position, kPosIds[i],
+                sizeof(g_overlay_config.position));
+        snapOverlayToPosition();
+        saveSettingsToConfig();
+        [self setNeedsDisplay:YES];
+        return;
+      }
+    }
+    if (NSPointInRect(pt, NSInsetRect(g_opacityBarRect, -4, -6))) {
+      g_opacityDragging = YES;
+      CGFloat frac =
+          (pt.x - g_opacityBarRect.origin.x) / MAX(1.0, g_opacityBarRect.size.width);
+      CGFloat op = 0.15 + MIN(1.0, MAX(0.0, frac)) * 0.85;
+      g_overlay_config.opacity = op;
+      applyOverlayAppearance();
+      [self setNeedsDisplay:YES];
+      return;
+    }
+    if (NSPointInRect(pt, g_sparkToggleRect)) {
+      g_overlay_config.show_sparklines = !g_overlay_config.show_sparklines;
+      saveSettingsToConfig();
+      [self setNeedsDisplay:YES];
+      return;
+    }
+    if (NSPointInRect(pt, g_headerToggleRect)) {
+      g_overlay_config.show_header = !g_overlay_config.show_header;
+      saveSettingsToConfig();
+      [self setNeedsDisplay:YES];
+      return;
+    }
+    for (int i = 0; i < 2; i++) {
+      if (NSPointInRect(pt, g_settingsTabRects[i])) {
+        g_settingsTab = i;
+        [self setNeedsDisplay:YES];
+        return;
+      }
+    }
     for (int i = 0; i < g_dragHandleHitCount; i++) {
       if (NSPointInRect(pt, g_dragHandleHitRects[i])) {
         g_dragActive = YES;
@@ -796,12 +1110,12 @@ static NSInteger g_opacityFlashCountdown = 0; // Show opacity indicator for N fr
         g_dragIsCollapsed = g_dragHandleHitIsCollapsed[i];
         g_dragInsertIdx = g_dragSourceIdx;
         g_dragMouseY = pt.y;
-        g_dragListOriginY = g_dragIsCollapsed ? g_collapsedListOriginY : g_expandedListOriginY;
+        g_dragListOriginY =
+            g_dragIsCollapsed ? g_collapsedListOriginY : g_expandedListOriginY;
         [self setNeedsDisplay:YES];
         return;
       }
     }
-    // Checkbox toggles
     for (int i = 0; i < g_settingsHitCount; i++) {
       if (NSPointInRect(pt, g_settingsHitRects[i])) {
         OverlaySectionID sid = (OverlaySectionID)g_settingsHitSectionID[i];
@@ -814,7 +1128,7 @@ static NSInteger g_opacityFlashCountdown = 0; // Show opacity indicator for N fr
         return;
       }
     }
-    return; // Consume click in settings mode (no dragging)
+    return;
   }
 
   // Toggle expand/collapse chevron
@@ -825,12 +1139,210 @@ static NSInteger g_opacityFlashCountdown = 0; // Show opacity indicator for N fr
     return;
   }
 
+  if (g_overlay_config.lock_position != 0)
+    return;
+
   self.dragStart = [NSEvent mouseLocation];
   self.windowStart = self.window.frame.origin;
   self.dragging = YES;
 }
 
+- (NSMenu *)menuForEvent:(NSEvent *)event {
+  NSMenu *menu = [[NSMenu alloc] initWithTitle:@"mactop"];
+  NSMenuItem *expItem = [[NSMenuItem alloc]
+      initWithTitle:g_overlay_expanded ? localize(@"Overlay_CollapsedMode")
+                                       : localize(@"Overlay_ExpandedMode")
+             action:@selector(ctxToggleExpand:)
+      keyEquivalent:@""];
+  expItem.target = self;
+  [menu addItem:expItem];
+
+  NSMenuItem *setItem = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Menu_Settings")
+             action:@selector(ctxToggleSettings:)
+      keyEquivalent:@""];
+  setItem.target = self;
+  [menu addItem:setItem];
+
+  NSMenuItem *lockItem = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Overlay_LockPosition")
+             action:@selector(ctxToggleLock:)
+      keyEquivalent:@""];
+  lockItem.target = self;
+  lockItem.state = g_overlay_config.lock_position ? NSControlStateValueOn
+                                                  : NSControlStateValueOff;
+  [menu addItem:lockItem];
+
+  [menu addItem:[NSMenuItem separatorItem]];
+
+  NSMenuItem *themeRoot = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Overlay_Theme")
+             action:nil
+      keyEquivalent:@""];
+  NSMenu *themeMenu = [[NSMenu alloc] initWithTitle:localize(@"Overlay_Theme")];
+  int curTheme = overlayThemeIndex();
+  for (int i = 0; i < 6; i++) {
+    NSMenuItem *it = [[NSMenuItem alloc]
+        initWithTitle:[NSString stringWithUTF8String:kThemeLabels[i]]
+               action:@selector(ctxSelectTheme:)
+        keyEquivalent:@""];
+    it.target = self;
+    it.tag = i;
+    it.state = (i == curTheme) ? NSControlStateValueOn : NSControlStateValueOff;
+    [themeMenu addItem:it];
+  }
+  themeRoot.submenu = themeMenu;
+  [menu addItem:themeRoot];
+
+  NSMenuItem *styleRoot = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Overlay_Style")
+             action:nil
+      keyEquivalent:@""];
+  NSMenu *styleMenu = [[NSMenu alloc] initWithTitle:localize(@"Overlay_Style")];
+  for (int i = 0; i < 2; i++) {
+    NSMenuItem *it = [[NSMenuItem alloc]
+        initWithTitle:[NSString stringWithUTF8String:kStyleLabels[i]]
+               action:@selector(ctxSelectStyle:)
+        keyEquivalent:@""];
+    it.target = self;
+    it.tag = i;
+    BOOL active = (strcmp(g_overlay_config.style, kStyleIds[i]) == 0) ||
+                  (i == 0 && g_overlay_config.style[0] == '\0');
+    it.state = active ? NSControlStateValueOn : NSControlStateValueOff;
+    [styleMenu addItem:it];
+  }
+  styleRoot.submenu = styleMenu;
+  [menu addItem:styleRoot];
+
+  NSMenuItem *scaleRoot = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Overlay_Scale")
+             action:nil
+      keyEquivalent:@""];
+  NSMenu *scaleMenu = [[NSMenu alloc] initWithTitle:localize(@"Overlay_Scale")];
+  for (int i = 0; i < 3; i++) {
+    NSMenuItem *it = [[NSMenuItem alloc]
+        initWithTitle:[NSString stringWithUTF8String:kScaleLabels[i]]
+               action:@selector(ctxSelectScale:)
+        keyEquivalent:@""];
+    it.target = self;
+    it.tag = i;
+    BOOL active = (strcmp(g_overlay_config.scale, kScaleIds[i]) == 0) ||
+                  (i == 1 && g_overlay_config.scale[0] == '\0');
+    it.state = active ? NSControlStateValueOn : NSControlStateValueOff;
+    [scaleMenu addItem:it];
+  }
+  scaleRoot.submenu = scaleMenu;
+  [menu addItem:scaleRoot];
+
+  NSMenuItem *posRoot = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Overlay_Position")
+             action:nil
+      keyEquivalent:@""];
+  NSMenu *posMenu = [[NSMenu alloc] initWithTitle:localize(@"Overlay_Position")];
+  NSArray<NSString *> *posNames =
+      @[ @"Top Left", @"Top Right", @"Bottom Left", @"Bottom Right" ];
+  for (int i = 0; i < 4; i++) {
+    NSMenuItem *it = [[NSMenuItem alloc]
+        initWithTitle:posNames[i]
+               action:@selector(ctxSelectPosition:)
+        keyEquivalent:@""];
+    it.target = self;
+    it.tag = i;
+    BOOL active = (strcmp(g_overlay_config.position, kPosIds[i]) == 0) ||
+                  (i == 0 && g_overlay_config.position[0] == '\0');
+    it.state = active ? NSControlStateValueOn : NSControlStateValueOff;
+    [posMenu addItem:it];
+  }
+  posRoot.submenu = posMenu;
+  [menu addItem:posRoot];
+
+  [menu addItem:[NSMenuItem separatorItem]];
+
+  NSMenuItem *quitItem = [[NSMenuItem alloc]
+      initWithTitle:localize(@"Menu_Quit")
+             action:@selector(ctxQuitOverlay:)
+      keyEquivalent:@""];
+  quitItem.target = self;
+  [menu addItem:quitItem];
+  return menu;
+}
+
+- (void)ctxToggleExpand:(id)sender {
+  g_overlay_expanded = !g_overlay_expanded;
+  updateOverlayMetrics(&g_overlay_metrics);
+}
+
+- (void)ctxToggleSettings:(id)sender {
+  if (!g_settingsInited)
+    initSettingsFromConfig();
+  g_showSettings = !g_showSettings;
+  updateOverlayMetrics(&g_overlay_metrics);
+}
+
+- (void)ctxToggleLock:(id)sender {
+  g_overlay_config.lock_position = !g_overlay_config.lock_position;
+  saveSettingsToConfig();
+  [self setNeedsDisplay:YES];
+}
+
+- (void)ctxSelectTheme:(NSMenuItem *)sender {
+  int i = (int)sender.tag;
+  if (i >= 0 && i < 6) {
+    strlcpy(g_overlay_config.theme, kThemeIds[i],
+            sizeof(g_overlay_config.theme));
+    applyOverlayAppearance();
+    saveSettingsToConfig();
+    [self setNeedsDisplay:YES];
+  }
+}
+
+- (void)ctxSelectStyle:(NSMenuItem *)sender {
+  int i = (int)sender.tag;
+  if (i >= 0 && i < 2) {
+    strlcpy(g_overlay_config.style, kStyleIds[i],
+            sizeof(g_overlay_config.style));
+    applyOverlayAppearance();
+    saveSettingsToConfig();
+    [self setNeedsDisplay:YES];
+  }
+}
+
+- (void)ctxSelectScale:(NSMenuItem *)sender {
+  int i = (int)sender.tag;
+  if (i >= 0 && i < 3) {
+    strlcpy(g_overlay_config.scale, kScaleIds[i],
+            sizeof(g_overlay_config.scale));
+    saveSettingsToConfig();
+    updateOverlayMetrics(&g_overlay_metrics);
+  }
+}
+
+- (void)ctxSelectPosition:(NSMenuItem *)sender {
+  int i = (int)sender.tag;
+  if (i >= 0 && i < 4) {
+    strlcpy(g_overlay_config.position, kPosIds[i],
+            sizeof(g_overlay_config.position));
+    snapOverlayToPosition();
+    saveSettingsToConfig();
+    [self setNeedsDisplay:YES];
+  }
+}
+
+- (void)ctxQuitOverlay:(id)sender {
+  [NSApp terminate:nil];
+}
+
 - (void)mouseDragged:(NSEvent *)event {
+  if (g_opacityDragging) {
+    NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
+    CGFloat frac = (pt.x - g_opacityBarRect.origin.x) /
+                   MAX(1.0, g_opacityBarRect.size.width);
+    CGFloat op = 0.15 + MIN(1.0, MAX(0.0, frac)) * 0.85;
+    g_overlay_config.opacity = op;
+    applyOverlayAppearance();
+    [self setNeedsDisplay:YES];
+    return;
+  }
   if (g_dragActive) {
     NSPoint pt = [self convertPoint:[event locationInWindow] fromView:nil];
     g_dragMouseY = pt.y;
@@ -859,6 +1371,11 @@ static NSInteger g_opacityFlashCountdown = 0; // Show opacity indicator for N fr
 }
 
 - (void)mouseUp:(NSEvent *)event {
+  if (g_opacityDragging) {
+    g_opacityDragging = NO;
+    saveSettingsToConfig();
+    return;
+  }
   if (g_dragActive) {
     // Perform the reorder
     OverlaySectionID *order;
@@ -988,25 +1505,23 @@ static void drawMiniBar(CGFloat x, CGFloat y, CGFloat w, CGFloat h,
   overlay_config_t cfg = g_overlay_config;
 
   CGFloat W = self.bounds.size.width;
-  CGFloat padX = 14;
+  CGFloat sc = overlayScaleFactor();
+  CGFloat padX = round(14 * sc);
   CGFloat contentW = W - padX * 2;
-  __block CGFloat y = 16;
+  __block CGFloat y = round(14 * sc);
 
-  NSFont *headerFont =
-      [NSFont systemFontOfSize:18 weight:NSFontWeightBold];
   NSFont *subHeaderFont =
-      [NSFont systemFontOfSize:14 weight:NSFontWeightMedium];
-  NSFont *labelFont = [NSFont monospacedDigitSystemFontOfSize:16
-                                                        weight:NSFontWeightMedium];
-  NSFont *valueFont = [NSFont monospacedDigitSystemFontOfSize:16
-                                                        weight:NSFontWeightBold];
-  NSFont *smallFont = [NSFont monospacedDigitSystemFontOfSize:13
-                                                        weight:NSFontWeightMedium];
+      [NSFont systemFontOfSize:round(13 * sc) weight:NSFontWeightMedium];
+  NSFont *labelFont =
+      [NSFont monospacedDigitSystemFontOfSize:round(14.5 * sc)
+                                       weight:NSFontWeightMedium];
+  NSFont *valueFont =
+      [NSFont monospacedDigitSystemFontOfSize:round(14.5 * sc)
+                                       weight:NSFontWeightBold];
+  NSFont *smallFont =
+      [NSFont monospacedDigitSystemFontOfSize:round(12 * sc)
+                                       weight:NSFontWeightMedium];
 
-  NSDictionary *headerAttrs = @{
-    NSFontAttributeName : headerFont,
-    NSForegroundColorAttributeName : overlayBrightText()
-  };
   NSDictionary *subHeaderAttrs = @{
     NSFontAttributeName : subHeaderFont,
     NSForegroundColorAttributeName : overlayDimText()
@@ -1020,338 +1535,474 @@ static void drawMiniBar(CGFloat x, CGFloat y, CGFloat w, CGFloat h,
     NSForegroundColorAttributeName : overlayDimText()
   };
 
-  // ---- mactop header ----
-  NSString *title = @"mactop";
-  NSDictionary *titleAttrs = @{
-    NSFontAttributeName : [NSFont systemFontOfSize:17 weight:NSFontWeightHeavy],
-    NSForegroundColorAttributeName : overlayNeonGreen()
-  };
-  NSSize titleSize = [title sizeWithAttributes:titleAttrs];
-  [title drawAtPoint:NSMakePoint(padX, y) withAttributes:titleAttrs];
-
-  // Dot separator
-  NSString *dot = @"•";
-  NSDictionary *dotAttrs = @{
-    NSFontAttributeName : [NSFont systemFontOfSize:14 weight:NSFontWeightRegular],
-    NSForegroundColorAttributeName :
-        [NSColor colorWithWhite:0.5 alpha:1.0]
-  };
-  [dot drawAtPoint:NSMakePoint(padX + titleSize.width + 5, y + 1.5)
-      withAttributes:dotAttrs];
-
-  // Model name
-  NSString *modelName =
-      [NSString stringWithUTF8String:m.model_name];
-  if (modelName.length == 0)
-    modelName = localize(@"Menu_AppleSilicon");
-  NSSize dotSize = [dot sizeWithAttributes:dotAttrs];
-  [modelName
-      drawAtPoint:NSMakePoint(padX + titleSize.width + 5 + dotSize.width + 5,
-                               y + 0.5)
-      withAttributes:subHeaderAttrs];
-
-  // Gear icon (right-aligned in header)
-  {
-    NSString *gear = @"⚙";
-    NSDictionary *gearAttrs = @{
-      NSFontAttributeName : [NSFont systemFontOfSize:20 weight:NSFontWeightRegular],
-      NSForegroundColorAttributeName : g_showSettings
-          ? overlayNeonGreen()
-          : [NSColor colorWithWhite:0.55 alpha:1.0]
+  BOOL showHeader = g_showSettings || cfg.show_header != 0;
+  if (showHeader) {
+    NSString *title = @"mactop";
+    NSDictionary *titleAttrs = @{
+      NSFontAttributeName :
+          [NSFont systemFontOfSize:round(16 * sc) weight:NSFontWeightHeavy],
+      NSForegroundColorAttributeName : overlayAccentPrimary()
     };
-    NSSize gearSize = [gear sizeWithAttributes:gearAttrs];
-    CGFloat gearX = padX + contentW - gearSize.width;
-    CGFloat gearY = y - 3;
-    [gear drawAtPoint:NSMakePoint(gearX, gearY) withAttributes:gearAttrs];
-    g_gearHitRect = NSMakeRect(gearX - 6, gearY - 4, gearSize.width + 12, gearSize.height + 8);
-  }
-  y += 26;
+    NSSize titleSize = [title sizeWithAttributes:titleAttrs];
+    [title drawAtPoint:NSMakePoint(padX, y) withAttributes:titleAttrs];
 
-  // Core summary line
-  NSMutableString *coreSummary = [NSMutableString string];
-  if (m.e_core_count > 0)
-    [coreSummary appendFormat:@"%dE", m.e_core_count];
-  if (m.p_core_count > 0) {
-    if (coreSummary.length > 0)
-      [coreSummary appendString:@"/"];
-    [coreSummary appendFormat:@"%dP", m.p_core_count];
-  }
-  if (m.s_core_count > 0) {
-    if (coreSummary.length > 0)
-      [coreSummary appendString:@"/"];
-    [coreSummary appendFormat:@"%dS", m.s_core_count];
-  }
-  if (m.gpu_core_count > 0) {
-    [coreSummary appendFormat:@" • %@", [NSString stringWithFormat:localize(@"Overlay_GPUCores"), m.gpu_core_count]];
-  }
-  [coreSummary drawAtPoint:NSMakePoint(padX, y)
-               withAttributes:smallAttrs];
-  y += 22;
+    NSString *dot = @"·";
+    NSDictionary *dotAttrs = @{
+      NSFontAttributeName :
+          [NSFont systemFontOfSize:round(14 * sc) weight:NSFontWeightRegular],
+      NSForegroundColorAttributeName : [NSColor colorWithWhite:0.55 alpha:0.9]
+    };
+    NSSize dotSize = [dot sizeWithAttributes:dotAttrs];
+    [dot drawAtPoint:NSMakePoint(padX + titleSize.width + 6, y + 1.0)
+        withAttributes:dotAttrs];
 
-  // ---- Settings Panel ----
+    NSString *modelName = [NSString stringWithUTF8String:m.model_name];
+    if (modelName.length == 0)
+      modelName = localize(@"Menu_AppleSilicon");
+    [modelName drawAtPoint:NSMakePoint(padX + titleSize.width + 6 +
+                                           dotSize.width + 6,
+                                       y + 1.5)
+            withAttributes:subHeaderAttrs];
+  }
+
+  {
+    CGFloat pillW = 26, pillH = 24;
+    CGFloat gearX = padX + contentW - pillW;
+    CGFloat gearY = showHeader ? (y - 2) : (y - 4);
+    NSRect gearPill = NSMakeRect(gearX, gearY, pillW, pillH);
+    g_gearHitRect = NSInsetRect(gearPill, -4, -4);
+    NSBezierPath *gp =
+        [NSBezierPath bezierPathWithRoundedRect:gearPill xRadius:7 yRadius:7];
+    if (g_showSettings) {
+      [[overlayAccentPrimary() colorWithAlphaComponent:0.24] setFill];
+      [gp fill];
+      [[overlayAccentPrimary() colorWithAlphaComponent:0.55] setStroke];
+    } else {
+      [[NSColor colorWithWhite:1.0 alpha:0.07] setFill];
+      [gp fill];
+      [[NSColor colorWithWhite:1.0 alpha:0.14] setStroke];
+    }
+    [gp setLineWidth:1.0];
+    [gp stroke];
+    NSColor *symColor =
+        g_showSettings ? overlayAccentPrimary()
+                       : [NSColor colorWithWhite:0.85 alpha:0.85];
+    NSImage *sym = overlaySymbol(@"gearshape.fill", 13, symColor);
+    if (sym) {
+      [sym drawInRect:NSMakeRect(NSMidX(gearPill) - 7, NSMidY(gearPill) - 7, 14,
+                                 14)];
+    } else {
+      NSString *gear = @"⚙";
+      NSDictionary *ga = @{
+        NSFontAttributeName : [NSFont systemFontOfSize:14],
+        NSForegroundColorAttributeName : symColor
+      };
+      NSSize gs = [gear sizeWithAttributes:ga];
+      [gear drawAtPoint:NSMakePoint(NSMidX(gearPill) - gs.width / 2.0,
+                                    NSMidY(gearPill) - gs.height / 2.0)
+          withAttributes:ga];
+    }
+  }
+
+  if (showHeader) {
+    y += round(24 * sc);
+    NSMutableString *coreSummary = [NSMutableString string];
+    if (m.e_core_count > 0)
+      [coreSummary appendFormat:@"%dE", m.e_core_count];
+    if (m.p_core_count > 0) {
+      if (coreSummary.length > 0)
+        [coreSummary appendString:@"/"];
+      [coreSummary appendFormat:@"%dP", m.p_core_count];
+    }
+    if (m.s_core_count > 0) {
+      if (coreSummary.length > 0)
+        [coreSummary appendString:@"/"];
+      [coreSummary appendFormat:@"%dS", m.s_core_count];
+    }
+    if (m.gpu_core_count > 0) {
+      [coreSummary
+          appendFormat:@" · %@",
+                       [NSString stringWithFormat:localize(@"Overlay_GPUCores"),
+                                                  m.gpu_core_count]];
+    }
+    [coreSummary drawAtPoint:NSMakePoint(padX, y) withAttributes:smallAttrs];
+    y += round(20 * sc);
+  } else {
+    y += 22;
+  }
+
   if (g_showSettings) {
     g_settingsHitCount = 0;
     g_dragHandleHitCount = 0;
 
-    // Separator
-    [[NSColor colorWithWhite:1.0 alpha:0.08] set];
+    [[NSColor colorWithWhite:1.0 alpha:0.10] set];
     [NSBezierPath fillRect:NSMakeRect(padX, y, contentW, 1)];
-    y += 8;
+    y += 10;
 
-    NSFont *sectionTitleFont = [NSFont systemFontOfSize:14 weight:NSFontWeightBold];
-    NSFont *checkLabelFont = [NSFont systemFontOfSize:13 weight:NSFontWeightMedium];
-    CGFloat checkRowH = 26;
-    CGFloat checkSize = 14;
-    CGFloat gripW = 20; // Width of drag handle area
+    NSFont *secFont = [NSFont systemFontOfSize:11 weight:NSFontWeightSemibold];
+    NSFont *pillFont = [NSFont systemFontOfSize:11.5 weight:NSFontWeightMedium];
+    NSFont *rowFont = [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium];
+    NSColor *accent = overlayAccentPrimary();
 
-    int nCollapsed = g_settingsCollapsedOrderCount;
-    int nExpanded = g_settingsExpandedOrderCount;
-
-    // --- Collapsed Mode ---
-    {
-      NSString *header = localize(@"Overlay_CollapsedMode");
-      NSDictionary *hdrAttrs = @{
-        NSFontAttributeName : sectionTitleFont,
-        NSForegroundColorAttributeName : overlayNeonGreen()
-      };
-      [header drawAtPoint:NSMakePoint(padX, y) withAttributes:hdrAttrs];
-      y += 22;
-
-      g_collapsedListOriginY = y;
-
-      for (int i = 0; i < nCollapsed; i++) {
-        OverlaySectionID sid = g_settingsCollapsedOrder[i];
-        BOOL isOn = g_settingsCollapsed[sid];
-        BOOL isDragSource = (g_dragActive && g_dragIsCollapsed && g_dragSourceIdx == i);
-
-        // Draw insertion indicator if dragging
-        if (g_dragActive && g_dragIsCollapsed && g_dragInsertIdx == i && g_dragInsertIdx != g_dragSourceIdx) {
-          [overlayNeonGreen() setFill];
-          [NSBezierPath fillRect:NSMakeRect(padX, y - 1.5, contentW, 3)];
-        }
-
-        // Dim the source row during drag
-        CGFloat rowAlpha = isDragSource ? 0.3 : 1.0;
-
-        // Checkbox
-        NSRect checkRect = NSMakeRect(padX, y + (checkRowH - checkSize) / 2.0, checkSize, checkSize);
-        NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:checkRect xRadius:3 yRadius:3];
-        if (isOn) {
-          [[overlayNeonGreen() colorWithAlphaComponent:rowAlpha] setFill];
-          [box fill];
-          NSBezierPath *check = [NSBezierPath bezierPath];
-          [check moveToPoint:NSMakePoint(checkRect.origin.x + 3, checkRect.origin.y + checkSize / 2.0)];
-          [check lineToPoint:NSMakePoint(checkRect.origin.x + checkSize * 0.4, checkRect.origin.y + checkSize - 3)];
-          [check lineToPoint:NSMakePoint(checkRect.origin.x + checkSize - 2, checkRect.origin.y + 3)];
-          [[NSColor colorWithRed:0.05 green:0.05 blue:0.05 alpha:rowAlpha] setStroke];
-          [check setLineWidth:2.0];
-          [check setLineCapStyle:NSLineCapStyleRound];
-          [check setLineJoinStyle:NSLineJoinStyleRound];
-          [check stroke];
-        } else {
-          [[NSColor colorWithWhite:0.3 alpha:rowAlpha] setStroke];
-          [box setLineWidth:1.5];
-          [box stroke];
-        }
-
-        // Label
-        NSString *label = [NSString stringWithUTF8String:sectionDisplayName(sid)];
-        NSDictionary *lblAttrs = @{
-          NSFontAttributeName : checkLabelFont,
-          NSForegroundColorAttributeName : [isOn ? overlayBrightText() : [NSColor colorWithWhite:0.45 alpha:1.0] colorWithAlphaComponent:rowAlpha]
+    void (^drawSegPill)(NSRect, NSString *, BOOL) =
+        ^(NSRect rect, NSString *text, BOOL active) {
+          NSBezierPath *p =
+              [NSBezierPath bezierPathWithRoundedRect:rect xRadius:7 yRadius:7];
+          if (active) {
+            [[accent colorWithAlphaComponent:0.26] setFill];
+            [p fill];
+            [[accent colorWithAlphaComponent:0.65] setStroke];
+          } else {
+            [[NSColor colorWithWhite:1.0 alpha:0.06] setFill];
+            [p fill];
+            [[NSColor colorWithWhite:1.0 alpha:0.12] setStroke];
+          }
+          [p setLineWidth:1.0];
+          [p stroke];
+          NSDictionary *a = @{
+            NSFontAttributeName : pillFont,
+            NSForegroundColorAttributeName :
+                active ? [NSColor whiteColor]
+                       : [NSColor colorWithWhite:0.76 alpha:1.0]
+          };
+          NSSize ts = [text sizeWithAttributes:a];
+          [text drawAtPoint:NSMakePoint(NSMidX(rect) - ts.width / 2.0,
+                                        NSMidY(rect) - ts.height / 2.0)
+              withAttributes:a];
         };
-        [label drawAtPoint:NSMakePoint(padX + checkSize + 8, y + 4) withAttributes:lblAttrs];
 
-        // Drag grip handle (≡ three horizontal lines) on right side
-        {
-          CGFloat gripX = padX + contentW - gripW;
-          CGFloat gripCenterY = y + checkRowH / 2.0;
-          CGFloat lineW = 12;
-          CGFloat lineGap = 3.5;
-          NSColor *gripColor = isDragSource
-            ? overlayNeonGreen()
-            : [NSColor colorWithWhite:0.4 alpha:rowAlpha];
-          [gripColor setStroke];
-          for (int line = -1; line <= 1; line++) {
-            NSBezierPath *gripLine = [NSBezierPath bezierPath];
-            CGFloat ly = gripCenterY + line * lineGap;
-            [gripLine moveToPoint:NSMakePoint(gripX + (gripW - lineW) / 2.0, ly)];
-            [gripLine lineToPoint:NSMakePoint(gripX + (gripW + lineW) / 2.0, ly)];
-            [gripLine setLineWidth:1.5];
-            [gripLine setLineCapStyle:NSLineCapStyleRound];
-            [gripLine stroke];
-          }
+    NSDictionary *secAttrs = @{
+      NSFontAttributeName : secFont,
+      NSForegroundColorAttributeName : [NSColor colorWithWhite:0.65 alpha:1.0]
+    };
 
-          // Store drag handle hit rect
-          if (g_dragHandleHitCount < MAX_SETTINGS_ROWS) {
-            g_dragHandleHitRects[g_dragHandleHitCount] = NSMakeRect(gripX - 4, y, gripW + 8, checkRowH);
-            g_dragHandleHitSectionIdx[g_dragHandleHitCount] = i;
-            g_dragHandleHitIsCollapsed[g_dragHandleHitCount] = YES;
-            g_dragHandleHitCount++;
-          }
-        }
+    [localize(@"Overlay_Theme").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX, y)
+     withAttributes:secAttrs];
+    y += 18;
+    CGFloat themeGap = 6;
+    CGFloat themeW = floor((contentW - themeGap * 5) / 6.0);
+    int curTheme = overlayThemeIndex();
+    for (int i = 0; i < 6; i++) {
+      NSRect r = NSMakeRect(padX + i * (themeW + themeGap), y, themeW, 26);
+      g_themePillRects[i] = r;
+      BOOL active = (i == curTheme);
+      NSColor *sw = overlaySwatchColor(i);
+      NSBezierPath *p =
+          [NSBezierPath bezierPathWithRoundedRect:r xRadius:7 yRadius:7];
+      [[NSColor colorWithWhite:1.0 alpha:active ? 0.14 : 0.05] setFill];
+      [p fill];
+      [(active ? sw : [NSColor colorWithWhite:1.0 alpha:0.12]) setStroke];
+      [p setLineWidth:active ? 1.5 : 1.0];
+      [p stroke];
+      NSBezierPath *dot = [NSBezierPath
+          bezierPathWithOvalInRect:NSMakeRect(r.origin.x + 6, NSMidY(r) - 4, 8,
+                                              8)];
+      [sw setFill];
+      [dot fill];
+      NSString *lbl = [NSString stringWithUTF8String:kThemeLabels[i]];
+      NSDictionary *la = @{
+        NSFontAttributeName :
+            [NSFont systemFontOfSize:10.5 weight:NSFontWeightMedium],
+        NSForegroundColorAttributeName :
+            active ? [NSColor whiteColor]
+                   : [NSColor colorWithWhite:0.78 alpha:1.0]
+      };
+      NSSize ls = [lbl sizeWithAttributes:la];
+      [lbl drawAtPoint:NSMakePoint(r.origin.x + 17,
+                                   NSMidY(r) - ls.height / 2.0)
+          withAttributes:la];
+    }
+    y += 34;
 
-        // Store checkbox hit rect (excluding grip area)
-        if (g_settingsHitCount < MAX_SETTINGS_ROWS) {
-          g_settingsHitRects[g_settingsHitCount] = NSMakeRect(padX, y, contentW - gripW - 8, checkRowH);
-          g_settingsHitSectionID[g_settingsHitCount] = sid;
-          g_settingsHitIsCollapsed[g_settingsHitCount] = YES;
-          g_settingsHitCount++;
-        }
+    CGFloat halfGap = 10;
+    CGFloat styleColW = floor(contentW * 0.40);
+    CGFloat scaleColW = contentW - styleColW - halfGap;
+    [localize(@"Overlay_Style").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX, y)
+     withAttributes:secAttrs];
+    [localize(@"Overlay_Scale").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX + styleColW + halfGap, y)
+     withAttributes:secAttrs];
+    y += 18;
 
-        y += checkRowH;
-      }
-
-      // Insertion indicator at end of collapsed list
-      if (g_dragActive && g_dragIsCollapsed && g_dragInsertIdx == nCollapsed && g_dragInsertIdx != g_dragSourceIdx) {
-        [overlayNeonGreen() setFill];
-        [NSBezierPath fillRect:NSMakeRect(padX, y - 1.5, contentW, 3)];
-      }
+    CGFloat segGap = 5;
+    CGFloat stW = floor((styleColW - segGap) / 2.0);
+    for (int i = 0; i < 2; i++) {
+      NSRect r = NSMakeRect(padX + i * (stW + segGap), y, stW, 24);
+      g_stylePillRects[i] = r;
+      BOOL active = (strcmp(cfg.style, kStyleIds[i]) == 0) ||
+                    (i == 0 && cfg.style[0] == '\0');
+      drawSegPill(r, [NSString stringWithUTF8String:kStyleLabels[i]], active);
     }
 
-    y += 6;
-    [[NSColor colorWithWhite:1.0 alpha:0.06] set];
+    CGFloat scW = floor((scaleColW - segGap * 2) / 3.0);
+    for (int i = 0; i < 3; i++) {
+      NSRect r = NSMakeRect(padX + styleColW + halfGap + i * (scW + segGap), y,
+                            scW, 24);
+      g_scalePillRects[i] = r;
+      BOOL active = (strcmp(cfg.scale, kScaleIds[i]) == 0) ||
+                    (i == 1 && cfg.scale[0] == '\0');
+      drawSegPill(r, [NSString stringWithUTF8String:kScaleLabels[i]], active);
+    }
+    y += 32;
+
+    CGFloat posColW = floor(contentW * 0.46);
+    CGFloat optColW = contentW - posColW - halfGap;
+    [localize(@"Overlay_Position").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX, y)
+     withAttributes:secAttrs];
+    [localize(@"Overlay_Options").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX + posColW + halfGap, y)
+     withAttributes:secAttrs];
+    y += 18;
+
+    CGFloat posW = floor((posColW - segGap * 3) / 4.0);
+    for (int i = 0; i < 4; i++) {
+      NSRect r = NSMakeRect(padX + i * (posW + segGap), y, posW, 24);
+      g_posPillRects[i] = r;
+      BOOL active = (strcmp(cfg.position, kPosIds[i]) == 0) ||
+                    (i == 0 && cfg.position[0] == '\0');
+      drawSegPill(r, [NSString stringWithUTF8String:kPosLabels[i]], active);
+    }
+
+    CGFloat optW = floor((optColW - segGap) / 2.0);
+    g_sparkToggleRect = NSMakeRect(padX + posColW + halfGap, y, optW, 24);
+    g_headerToggleRect =
+        NSMakeRect(padX + posColW + halfGap + optW + segGap, y, optW, 24);
+    drawSegPill(g_sparkToggleRect, localize(@"Overlay_Sparklines"),
+                cfg.show_sparklines != 0);
+    drawSegPill(g_headerToggleRect, localize(@"Overlay_Header"),
+                cfg.show_header != 0);
+    y += 32;
+
+    [localize(@"Overlay_Opacity").localizedUppercaseString
+        drawAtPoint:NSMakePoint(padX, y)
+     withAttributes:secAttrs];
+    NSString *opVal =
+        [NSString stringWithFormat:@"%.0f%%", cfg.opacity * 100.0];
+    NSDictionary *opAttrs = @{
+      NSFontAttributeName :
+          [NSFont monospacedDigitSystemFontOfSize:11.5
+                                           weight:NSFontWeightSemibold],
+      NSForegroundColorAttributeName : [NSColor colorWithWhite:0.85 alpha:1.0]
+    };
+    NSSize opSz = [opVal sizeWithAttributes:opAttrs];
+    [opVal drawAtPoint:NSMakePoint(padX + contentW - opSz.width, y)
+        withAttributes:opAttrs];
+    y += 18;
+
+    CGFloat barH = 8;
+    g_opacityBarRect = NSMakeRect(padX, y + 4, contentW, barH);
+    NSBezierPath *opTrack = [NSBezierPath bezierPathWithRoundedRect:g_opacityBarRect
+                                                            xRadius:4
+                                                            yRadius:4];
+    [[NSColor colorWithWhite:1.0 alpha:0.10] setFill];
+    [opTrack fill];
+    CGFloat opFrac = MIN(1.0, MAX(0.0, (cfg.opacity - 0.15) / 0.85));
+    CGFloat fillW = MAX(8.0, opFrac * contentW);
+    NSBezierPath *opFill = [NSBezierPath
+        bezierPathWithRoundedRect:NSMakeRect(padX, y + 4, fillW, barH)
+                          xRadius:4
+                          yRadius:4];
+    [accent setFill];
+    [opFill fill];
+    NSBezierPath *knob = [NSBezierPath
+        bezierPathWithOvalInRect:NSMakeRect(padX + opFrac * (contentW - 14),
+                                            y + 1, 14, 14)];
+    [[NSColor whiteColor] setFill];
+    [knob fill];
+    y += 24;
+
+    [[NSColor colorWithWhite:1.0 alpha:0.08] set];
     [NSBezierPath fillRect:NSMakeRect(padX, y, contentW, 1)];
-    y += 8;
+    y += 10;
 
-    // --- Expanded Mode ---
-    {
-      NSString *header = localize(@"Overlay_ExpandedMode");
-      NSDictionary *hdrAttrs = @{
-        NSFontAttributeName : sectionTitleFont,
-        NSForegroundColorAttributeName : overlayNeonGreen()
-      };
-      [header drawAtPoint:NSMakePoint(padX, y) withAttributes:hdrAttrs];
-      y += 22;
+    CGFloat tabW = floor((contentW - segGap) / 2.0);
+    g_settingsTabRects[0] = NSMakeRect(padX, y, tabW, 24);
+    g_settingsTabRects[1] = NSMakeRect(padX + tabW + segGap, y, tabW, 24);
+    drawSegPill(g_settingsTabRects[0], localize(@"Overlay_CollapsedMode"),
+                g_settingsTab == 0);
+    drawSegPill(g_settingsTabRects[1], localize(@"Overlay_ExpandedMode"),
+                g_settingsTab == 1);
+    y += 30;
 
+    CGFloat checkRowH = 22;
+    g_dragRowH = checkRowH;
+    CGFloat checkSize = 14;
+    CGFloat gripW = 20;
+    BOOL isCollapsedTab = (g_settingsTab == 0);
+    OverlaySectionID *orderArr = isCollapsedTab ? g_settingsCollapsedOrder
+                                                : g_settingsExpandedOrder;
+    BOOL *toggleArr =
+        isCollapsedTab ? g_settingsCollapsed : g_settingsExpanded;
+    int listCount = isCollapsedTab ? g_settingsCollapsedOrderCount
+                                   : g_settingsExpandedOrderCount;
+    if (isCollapsedTab)
+      g_collapsedListOriginY = y;
+    else
       g_expandedListOriginY = y;
 
-      for (int i = 0; i < nExpanded; i++) {
-        OverlaySectionID sid = g_settingsExpandedOrder[i];
-        BOOL isOn = g_settingsExpanded[sid];
-        BOOL isDragSource = (g_dragActive && !g_dragIsCollapsed && g_dragSourceIdx == i);
+    for (int i = 0; i < listCount; i++) {
+      OverlaySectionID sid = orderArr[i];
+      BOOL isOn = toggleArr[sid];
+      BOOL isDragSource = (g_dragActive &&
+                           g_dragIsCollapsed == isCollapsedTab &&
+                           g_dragSourceIdx == i);
+      if (g_dragActive && g_dragIsCollapsed == isCollapsedTab &&
+          g_dragInsertIdx == i && g_dragInsertIdx != g_dragSourceIdx) {
+        [accent setFill];
+        [NSBezierPath fillRect:NSMakeRect(padX, y - 1.5, contentW, 2.5)];
+      }
+      CGFloat rowAlpha = isDragSource ? 0.3 : 1.0;
 
-        // Draw insertion indicator if dragging
-        if (g_dragActive && !g_dragIsCollapsed && g_dragInsertIdx == i && g_dragInsertIdx != g_dragSourceIdx) {
-          [overlayNeonGreen() setFill];
-          [NSBezierPath fillRect:NSMakeRect(padX, y - 1.5, contentW, 3)];
-        }
-
-        CGFloat rowAlpha = isDragSource ? 0.3 : 1.0;
-
-        NSRect checkRect = NSMakeRect(padX, y + (checkRowH - checkSize) / 2.0, checkSize, checkSize);
-        NSBezierPath *box = [NSBezierPath bezierPathWithRoundedRect:checkRect xRadius:3 yRadius:3];
-        if (isOn) {
-          [[overlayAccentCyan() colorWithAlphaComponent:rowAlpha] setFill];
-          [box fill];
-          NSBezierPath *check = [NSBezierPath bezierPath];
-          [check moveToPoint:NSMakePoint(checkRect.origin.x + 3, checkRect.origin.y + checkSize / 2.0)];
-          [check lineToPoint:NSMakePoint(checkRect.origin.x + checkSize * 0.4, checkRect.origin.y + checkSize - 3)];
-          [check lineToPoint:NSMakePoint(checkRect.origin.x + checkSize - 2, checkRect.origin.y + 3)];
-          [[NSColor colorWithRed:0.05 green:0.05 blue:0.05 alpha:rowAlpha] setStroke];
-          [check setLineWidth:2.0];
-          [check setLineCapStyle:NSLineCapStyleRound];
-          [check setLineJoinStyle:NSLineJoinStyleRound];
-          [check stroke];
-        } else {
-          [[NSColor colorWithWhite:0.3 alpha:rowAlpha] setStroke];
-          [box setLineWidth:1.5];
-          [box stroke];
-        }
-
-        NSString *label = [NSString stringWithUTF8String:sectionDisplayName(sid)];
-        NSDictionary *lblAttrs = @{
-          NSFontAttributeName : checkLabelFont,
-          NSForegroundColorAttributeName : [isOn ? overlayBrightText() : [NSColor colorWithWhite:0.45 alpha:1.0] colorWithAlphaComponent:rowAlpha]
-        };
-        [label drawAtPoint:NSMakePoint(padX + checkSize + 8, y + 4) withAttributes:lblAttrs];
-
-        // Drag grip handle
-        {
-          CGFloat gripX = padX + contentW - gripW;
-          CGFloat gripCenterY = y + checkRowH / 2.0;
-          CGFloat lineW = 12;
-          CGFloat lineGap = 3.5;
-          NSColor *gripColor = isDragSource
-            ? overlayAccentCyan()
-            : [NSColor colorWithWhite:0.4 alpha:rowAlpha];
-          [gripColor setStroke];
-          for (int line = -1; line <= 1; line++) {
-            NSBezierPath *gripLine = [NSBezierPath bezierPath];
-            CGFloat ly = gripCenterY + line * lineGap;
-            [gripLine moveToPoint:NSMakePoint(gripX + (gripW - lineW) / 2.0, ly)];
-            [gripLine lineToPoint:NSMakePoint(gripX + (gripW + lineW) / 2.0, ly)];
-            [gripLine setLineWidth:1.5];
-            [gripLine setLineCapStyle:NSLineCapStyleRound];
-            [gripLine stroke];
-          }
-
-          if (g_dragHandleHitCount < MAX_SETTINGS_ROWS) {
-            g_dragHandleHitRects[g_dragHandleHitCount] = NSMakeRect(gripX - 4, y, gripW + 8, checkRowH);
-            g_dragHandleHitSectionIdx[g_dragHandleHitCount] = i;
-            g_dragHandleHitIsCollapsed[g_dragHandleHitCount] = NO;
-            g_dragHandleHitCount++;
-          }
-        }
-
-        if (g_settingsHitCount < MAX_SETTINGS_ROWS) {
-          g_settingsHitRects[g_settingsHitCount] = NSMakeRect(padX, y, contentW - gripW - 8, checkRowH);
-          g_settingsHitSectionID[g_settingsHitCount] = sid;
-          g_settingsHitIsCollapsed[g_settingsHitCount] = NO;
-          g_settingsHitCount++;
-        }
-
-        y += checkRowH;
+      NSRect checkRect =
+          NSMakeRect(padX, y + (checkRowH - checkSize) / 2.0, checkSize,
+                     checkSize);
+      NSBezierPath *box =
+          [NSBezierPath bezierPathWithRoundedRect:checkRect xRadius:4 yRadius:4];
+      if (isOn) {
+        [[accent colorWithAlphaComponent:rowAlpha] setFill];
+        [box fill];
+        NSBezierPath *check = [NSBezierPath bezierPath];
+        [check moveToPoint:NSMakePoint(checkRect.origin.x + 3,
+                                       checkRect.origin.y + checkSize / 2.0)];
+        [check lineToPoint:NSMakePoint(checkRect.origin.x + checkSize * 0.42,
+                                       checkRect.origin.y + checkSize - 3)];
+        [check lineToPoint:NSMakePoint(checkRect.origin.x + checkSize - 2.5,
+                                       checkRect.origin.y + 3)];
+        [[NSColor colorWithRed:0.05 green:0.05 blue:0.07 alpha:rowAlpha]
+            setStroke];
+        [check setLineWidth:1.8];
+        [check setLineCapStyle:NSLineCapStyleRound];
+        [check setLineJoinStyle:NSLineJoinStyleRound];
+        [check stroke];
+      } else {
+        [[NSColor colorWithWhite:0.42 alpha:rowAlpha] setStroke];
+        [box setLineWidth:1.2];
+        [box stroke];
       }
 
-      // Insertion indicator at end of expanded list
-      if (g_dragActive && !g_dragIsCollapsed && g_dragInsertIdx == nExpanded && g_dragInsertIdx != g_dragSourceIdx) {
-        [overlayNeonGreen() setFill];
-        [NSBezierPath fillRect:NSMakeRect(padX, y - 1.5, contentW, 3)];
+      NSString *label =
+          [NSString stringWithUTF8String:sectionDisplayName(sid)];
+      NSDictionary *lblAttrs = @{
+        NSFontAttributeName : rowFont,
+        NSForegroundColorAttributeName :
+            [(isOn ? [NSColor colorWithWhite:0.94 alpha:1.0]
+                   : [NSColor colorWithWhite:0.48 alpha:1.0])
+                colorWithAlphaComponent:rowAlpha]
+      };
+      [label drawAtPoint:NSMakePoint(padX + checkSize + 8, y + 3)
+          withAttributes:lblAttrs];
+
+      CGFloat gripX = padX + contentW - gripW;
+      CGFloat gripCenterY = y + checkRowH / 2.0;
+      CGFloat lineW = 12;
+      CGFloat lineGap = 3.2;
+      NSColor *gripColor =
+          isDragSource ? accent : [NSColor colorWithWhite:0.46 alpha:rowAlpha];
+      [gripColor setStroke];
+      for (int line = -1; line <= 1; line++) {
+        NSBezierPath *gripLine = [NSBezierPath bezierPath];
+        CGFloat ly = gripCenterY + line * lineGap;
+        [gripLine moveToPoint:NSMakePoint(gripX + (gripW - lineW) / 2.0, ly)];
+        [gripLine lineToPoint:NSMakePoint(gripX + (gripW + lineW) / 2.0, ly)];
+        [gripLine setLineWidth:1.4];
+        [gripLine setLineCapStyle:NSLineCapStyleRound];
+        [gripLine stroke];
       }
+
+      if (g_dragHandleHitCount < MAX_SETTINGS_ROWS) {
+        g_dragHandleHitRects[g_dragHandleHitCount] =
+            NSMakeRect(gripX - 4, y, gripW + 8, checkRowH);
+        g_dragHandleHitSectionIdx[g_dragHandleHitCount] = i;
+        g_dragHandleHitIsCollapsed[g_dragHandleHitCount] = isCollapsedTab;
+        g_dragHandleHitCount++;
+      }
+      if (g_settingsHitCount < MAX_SETTINGS_ROWS) {
+        g_settingsHitRects[g_settingsHitCount] =
+            NSMakeRect(padX, y, contentW - gripW - 8, checkRowH);
+        g_settingsHitSectionID[g_settingsHitCount] = sid;
+        g_settingsHitIsCollapsed[g_settingsHitCount] = isCollapsedTab;
+        g_settingsHitCount++;
+      }
+      y += checkRowH;
+    }
+
+    if (g_dragActive && g_dragIsCollapsed == isCollapsedTab &&
+        g_dragInsertIdx == listCount && g_dragInsertIdx != g_dragSourceIdx) {
+      [accent setFill];
+      [NSBezierPath fillRect:NSMakeRect(padX, y - 1.5, contentW, 2.5)];
     }
 
     y += 10;
+    CGFloat btnH = 28;
+    CGFloat resetW = 92;
+    CGFloat doneW = 112;
+    g_settingsResetRect = NSMakeRect(padX, y, resetW, btnH);
+    g_settingsDoneRect = NSMakeRect(padX + contentW - doneW, y, doneW, btnH);
 
-    // Done button
-    {
-      CGFloat btnW = 120;
-      CGFloat btnH = 32;
-      CGFloat btnX = (W - btnW) / 2.0;
-      NSRect btnRect = NSMakeRect(btnX, y, btnW, btnH);
-      g_settingsDoneRect = btnRect;
+    NSBezierPath *rPath =
+        [NSBezierPath bezierPathWithRoundedRect:g_settingsResetRect
+                                        xRadius:8
+                                        yRadius:8];
+    [[NSColor colorWithWhite:1.0 alpha:0.08] setFill];
+    [rPath fill];
+    [[NSColor colorWithWhite:1.0 alpha:0.16] setStroke];
+    [rPath setLineWidth:1.0];
+    [rPath stroke];
+    NSDictionary *resetAttrs = @{
+      NSFontAttributeName :
+          [NSFont systemFontOfSize:12.5 weight:NSFontWeightMedium],
+      NSForegroundColorAttributeName : [NSColor colorWithWhite:0.86 alpha:1.0]
+    };
+    NSString *resetText = localize(@"Overlay_Reset");
+    NSSize rSz = [resetText sizeWithAttributes:resetAttrs];
+    [resetText drawAtPoint:NSMakePoint(NSMidX(g_settingsResetRect) -
+                                           rSz.width / 2.0,
+                                       NSMidY(g_settingsResetRect) -
+                                           rSz.height / 2.0)
+            withAttributes:resetAttrs];
 
-      NSBezierPath *btnPath = [NSBezierPath bezierPathWithRoundedRect:btnRect xRadius:8 yRadius:8];
-      [overlayNeonGreen() setFill];
-      [btnPath fill];
-
-      NSString *doneText = localize(@"Overlay_Done");
-      NSDictionary *doneAttrs = @{
-        NSFontAttributeName : [NSFont systemFontOfSize:14 weight:NSFontWeightBold],
-        NSForegroundColorAttributeName : [NSColor colorWithRed:0.05 green:0.05 blue:0.05 alpha:1.0]
-      };
-      NSSize doneSize = [doneText sizeWithAttributes:doneAttrs];
-      [doneText drawAtPoint:NSMakePoint(btnX + (btnW - doneSize.width) / 2.0, y + (btnH - doneSize.height) / 2.0)
-          withAttributes:doneAttrs];
-      y += btnH + 10;
-    }
-
-    // No toggle arrow in settings mode — done button handles dismiss
+    NSBezierPath *dPath =
+        [NSBezierPath bezierPathWithRoundedRect:g_settingsDoneRect
+                                        xRadius:8
+                                        yRadius:8];
+    [accent setFill];
+    [dPath fill];
+    NSString *doneText = localize(@"Overlay_Done");
+    NSDictionary *doneAttrs = @{
+      NSFontAttributeName :
+          [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold],
+      NSForegroundColorAttributeName :
+          (overlayThemeIndex() == 0)
+              ? [NSColor whiteColor]
+              : [NSColor colorWithRed:0.05 green:0.05 blue:0.07 alpha:1.0]
+    };
+    NSSize dSz = [doneText sizeWithAttributes:doneAttrs];
+    [doneText drawAtPoint:NSMakePoint(NSMidX(g_settingsDoneRect) -
+                                          dSz.width / 2.0,
+                                      NSMidY(g_settingsDoneRect) -
+                                          dSz.height / 2.0)
+           withAttributes:doneAttrs];
     return;
   }
 
-  // Separator
-  [[NSColor colorWithWhite:1.0 alpha:0.08] set];
-  [NSBezierPath fillRect:NSMakeRect(padX, y, contentW, 1)];
-  y += 6;
+  if (showHeader) {
+    [[NSColor colorWithWhite:1.0 alpha:0.10] set];
+    [NSBezierPath fillRect:NSMakeRect(padX, y, contentW, 1)];
+    y += round(6 * sc);
+  }
 
-  // ---- Metric rows ----
-  CGFloat rowH = 28;
-  CGFloat barX = padX + 90;
-  CGFloat barW = contentW - 90 - 65; // Leave room for value text
-  CGFloat barH = 7;
-  CGFloat sparkW = 60;
-  CGFloat sparkH = 20;
+  CGFloat rowH = round(26 * sc);
+  CGFloat labelColW = round(84 * sc);
+  CGFloat barX = padX + labelColW;
+  CGFloat valReserve = round(56 * sc);
+  CGFloat barW = contentW - labelColW - valReserve;
+  CGFloat barH = round(6 * sc);
+  CGFloat sparkW = round(54 * sc);
+  CGFloat sparkH = round(18 * sc);
+  BOOL allowSparks = cfg.show_sparklines != 0;
 
   // Helper block for labeled metric row with bar
   void (^drawMetricBar)(NSString *, double, NSColor *, double *, BOOL) =
@@ -1508,15 +2159,15 @@ static void drawMiniBar(CGFloat x, CGFloat y, CGFloat w, CGFloat h,
   };
 
   void (^drawSectionCPU)(void) = ^{
-    drawMetricBar([NSString stringWithUTF8String:sectionDisplayName(kSectionCPU)], m.cpu_percent, overlayAccentGreen(), cpuSparkHistory, YES);
+    drawMetricBar([NSString stringWithUTF8String:sectionDisplayName(kSectionCPU)], m.cpu_percent, overlayAccentGreen(), cpuSparkHistory, allowSparks);
   };
 
   void (^drawSectionGPU)(void) = ^{
-    drawMetricBar([NSString stringWithUTF8String:sectionDisplayName(kSectionGPU)], m.gpu_percent, overlayAccentOrange(), gpuSparkHistory, YES);
+    drawMetricBar([NSString stringWithUTF8String:sectionDisplayName(kSectionGPU)], m.gpu_percent, overlayAccentOrange(), gpuSparkHistory, allowSparks);
   };
 
   void (^drawSectionANE)(void) = ^{
-    drawMetricBar([NSString stringWithUTF8String:sectionDisplayName(kSectionANE)], m.ane_percent, overlayAccentCyan(), NULL, NO);
+    drawMetricBar([NSString stringWithUTF8String:sectionDisplayName(kSectionANE)], m.ane_percent, overlayAccentCyan(), aneSparkHistory, allowSparks);
   };
 
   void (^drawSectionMemory)(void) = ^{
@@ -1759,10 +2410,9 @@ int initOverlay(void) {
     if (g_overlay_config.show_gpu_freq)
       estimatedHeight += 28;
 
-    CGFloat overlayW = 460;
+    CGFloat overlayW = overlayTargetWidth();
     CGFloat overlayH = estimatedHeight;
 
-    // Position in top-left with padding
     NSScreen *screen = [NSScreen mainScreen];
     NSRect screenFrame = screen.visibleFrame;
     CGFloat posX = screenFrame.origin.x + 16;
@@ -1783,29 +2433,35 @@ int initOverlay(void) {
     g_overlayWindow.backgroundColor = [NSColor clearColor];
     g_overlayWindow.alphaValue = g_overlay_config.opacity;
 
-    // Appear on all Spaces, including fullscreen
     g_overlayWindow.collectionBehavior =
         NSWindowCollectionBehaviorCanJoinAllSpaces |
         NSWindowCollectionBehaviorStationary |
         NSWindowCollectionBehaviorFullScreenAuxiliary |
         NSWindowCollectionBehaviorIgnoresCycle;
 
-    // Solid black background with rounded corners
-    NSView *bgView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, overlayW, overlayH)];
-    bgView.wantsLayer = YES;
-    bgView.layer.backgroundColor = [[NSColor colorWithRed:0.05 green:0.05 blue:0.05 alpha:0.92] CGColor];
-    bgView.layer.cornerRadius = 14.0;
-    bgView.layer.masksToBounds = YES;
-    bgView.layer.borderWidth = 1.0;
-    bgView.layer.borderColor = [[NSColor colorWithRed:0.15 green:1.0 blue:0.30 alpha:0.3] CGColor];
-    bgView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    g_overlayWindow.contentView = bgView;
+    g_bgEffectView = [[NSVisualEffectView alloc]
+        initWithFrame:NSMakeRect(0, 0, overlayW, overlayH)];
+    g_bgEffectView.material = NSVisualEffectMaterialHUDWindow;
+    g_bgEffectView.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+    g_bgEffectView.state = NSVisualEffectStateActive;
+    g_bgEffectView.wantsLayer = YES;
+    g_bgEffectView.layer.cornerRadius = 16.0;
+    g_bgEffectView.layer.masksToBounds = YES;
+    g_bgEffectView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    g_overlayWindow.contentView = g_bgEffectView;
 
-    // Content view for drawing metrics
+    g_bgTintView = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, overlayW, overlayH)];
+    g_bgTintView.wantsLayer = YES;
+    g_bgTintView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+    [g_bgEffectView addSubview:g_bgTintView];
+
     g_contentView = [[OverlayContentView alloc]
         initWithFrame:NSMakeRect(0, 0, overlayW, overlayH)];
     g_contentView.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
-    [bgView addSubview:g_contentView];
+    [g_bgEffectView addSubview:g_contentView];
+
+    applyOverlayAppearance();
+    snapOverlayToPosition();
 
     [g_overlayWindow orderFrontRegardless];
 
@@ -1836,35 +2492,36 @@ void updateOverlayMetrics(overlay_metrics_t *m) {
     g_overlay_metrics = localMetrics;
     pushSparkHistory(cpuSparkHistory, localMetrics.cpu_percent);
     pushSparkHistory(gpuSparkHistory, localMetrics.gpu_percent);
+    pushSparkHistory(aneSparkHistory, localMetrics.ane_percent);
     pushSparkHistory(fpsSparkHistory, (double)atomic_load(&g_fpsValue));
     pushSparkHistory(frameIntSparkHistory, atomic_load(&g_frameIntervalUs) / 1000.0);
 
-    // Dynamically resize window based on content
-    CGFloat rowH = 28;
-    CGFloat topPad = 16;  // Must match y = 16 in drawRect
-    CGFloat botPad = 16;  // Symmetrical bottom padding
-    CGFloat baseH = topPad + 60 + 10; // Header block (title + core + sep)
+    CGFloat sc = overlayScaleFactor();
+    CGFloat targetW = overlayTargetWidth();
+    CGFloat rowH = round(26 * sc);
+    CGFloat topPad = round(14 * sc);
+    BOOL showHeader = g_showSettings || g_overlay_config.show_header != 0;
+    CGFloat baseH = showHeader ? (topPad + round(44 * sc) + round(7 * sc)) : (topPad + 22);
     int rows = 0;
 
     if (g_showSettings) {
-      // Settings panel: 2 section headers (22px each) + 28 checkbox rows (26px each)
-      // + separator (14px) + done button (42px) + padding
-      CGFloat settingsH = baseH + 8 + 22 + (14 * 26) + 14 + 22 + (14 * 26) + 10 + 42 + 10;
-      botPad = 0;
+      CGFloat settingsH = topPad + round(44 * sc) + 11 + 18 + 34 + 18 + 32 + 18 + 32 + 18 + 24 + 11 + 30 + (14 * 22) + 10 + 28 + 14;
       CGFloat newH = settingsH;
       NSRect frame = g_overlayWindow.frame;
-      if ((int)frame.size.height != (int)newH) {
+      if ((int)frame.size.height != (int)newH || (int)frame.size.width != (int)targetW) {
         CGFloat dy = newH - frame.size.height;
         frame.origin.y -= dy;
+        frame.size.width = targetW;
         frame.size.height = newH;
         [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-            context.duration = 0.25;
+            context.duration = 0.22;
             context.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
             [[g_overlayWindow animator] setFrame:frame display:YES];
         } completionHandler:^{
             NSView *bgView = g_overlayWindow.contentView;
-            bgView.frame = NSMakeRect(0, 0, frame.size.width, newH);
-            g_contentView.frame = NSMakeRect(0, 0, frame.size.width, newH);
+            bgView.frame = NSMakeRect(0, 0, targetW, newH);
+            if (g_bgTintView) g_bgTintView.frame = NSMakeRect(0, 0, targetW, newH);
+            g_contentView.frame = NSMakeRect(0, 0, targetW, newH);
             [g_contentView setNeedsDisplay:YES];
         }];
       } else {
@@ -1873,13 +2530,11 @@ void updateOverlayMetrics(overlay_metrics_t *m) {
       return;
     }
 
-    // Count rows based on which section list is active
     if (g_overlay_expanded) {
       BOOL addedDetailSep = NO;
       for (int i = 0; i < g_expandedCount; i++) {
         OverlaySectionID sid = g_expandedSections[i];
 
-        // Add separator space before detail sections
         if (!addedDetailSep && (sid == kSectionPower || sid == kSectionBandwidth || sid == kSectionGPUFreq)) {
           baseH += 10;
           addedDetailSep = YES;
@@ -1894,26 +2549,25 @@ void updateOverlayMetrics(overlay_metrics_t *m) {
       }
     }
 
-    botPad = 28; // Space at the bottom for the toggle pill
+    CGFloat botPad = 28;
     CGFloat newH = baseH + rows * rowH + botPad;
 
     NSRect frame = g_overlayWindow.frame;
-    if ((int)frame.size.height != (int)newH) {
-      // Keep top-left pinned
+    if ((int)frame.size.height != (int)newH || (int)frame.size.width != (int)targetW) {
       CGFloat dy = newH - frame.size.height;
       frame.origin.y -= dy;
+      frame.size.width = targetW;
       frame.size.height = newH;
-      
+
       [NSAnimationContext runAnimationGroup:^(NSAnimationContext *context) {
-          context.duration = 0.25;
+          context.duration = 0.22;
           context.timingFunction = [CAMediaTimingFunction functionWithName:kCAMediaTimingFunctionEaseInEaseOut];
-          // Use animator to animate resize
           [[g_overlayWindow animator] setFrame:frame display:YES];
       } completionHandler:^{
-          // Ensure layer bounds are correctly set. Subviews usually track window, but safe fallback:
           NSView *bgView = g_overlayWindow.contentView;
-          bgView.frame = NSMakeRect(0, 0, frame.size.width, newH);
-          g_contentView.frame = NSMakeRect(0, 0, frame.size.width, newH);
+          bgView.frame = NSMakeRect(0, 0, targetW, newH);
+          if (g_bgTintView) g_bgTintView.frame = NSMakeRect(0, 0, targetW, newH);
+          g_contentView.frame = NSMakeRect(0, 0, targetW, newH);
           [g_contentView setNeedsDisplay:YES];
       }];
     } else {

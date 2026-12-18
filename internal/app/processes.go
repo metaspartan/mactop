@@ -10,8 +10,9 @@ package app
 #include <mach/mach_init.h>
 #include <mach/mach_time.h>
 
-static inline time_t get_proc_starttime(struct kinfo_proc *kp) {
-    return kp->kp_proc.p_un.__p_starttime.tv_sec;
+static inline int64_t get_proc_start_usec(struct kinfo_proc *kp) {
+    struct timeval tv = kp->kp_proc.p_un.__p_starttime;
+    return (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
 }
 
 extern kern_return_t vm_deallocate(vm_map_t target_task, vm_address_t address, vm_size_t size);
@@ -68,24 +69,68 @@ type ProcessTimeState struct {
 	Time      uint64
 	Timestamp time.Time
 	Command   string
-	CreateSec int64
+	TimeStr   string
+	StartUsec int64
 }
 
 var prevProcessTimes = make(map[int]ProcessTimeState)
+var nextProcessTimesScratch = make(map[int]ProcessTimeState)
 var prevProcessTimesMutex sync.Mutex
 
 var timebaseInfo C.mach_timebase_info_data_t
 var timebaseOnce sync.Once
+var procTotalMemOnce sync.Once
+var procTotalMem uint64
 
-// procSysctlBuf is the KERN_PROC_ALL buffer, reused across calls (guarded
-// by prevProcessTimesMutex) instead of a ~0.5 MB allocation every tick.
 var procSysctlBuf []byte
-
-// procTaskInfoScratch avoids a heap-escaping proc_taskinfo per process.
 var procTaskInfoScratch C.struct_proc_taskinfo
+var procPathBufScratch [C.PROC_PIDPATHINFO_MAXSIZE]C.char
+
+func getProcTotalMem() uint64 {
+	procTotalMemOnce.Do(func() {
+		mibMem := []C.int{6, 24}
+		var memSize C.uint64_t
+		memLen := C.size_t(unsafe.Sizeof(memSize))
+		if _, err := C.sysctl(&mibMem[0], 2, unsafe.Pointer(&memSize), &memLen, nil, 0); err == nil {
+			procTotalMem = uint64(memSize)
+		}
+	})
+	return procTotalMem
+}
+
+func cCommMatchesPrefix(full string, pcomm *C.char) bool {
+	if full == "" || pcomm == nil {
+		return false
+	}
+	raw := unsafe.Slice((*byte)(unsafe.Pointer(pcomm)), 17)
+	n := 0
+	for n < len(raw) && raw[n] != 0 {
+		n++
+	}
+	if n > len(full) {
+		return false
+	}
+	for i := 0; i < n; i++ {
+		if full[i] != raw[i] {
+			return false
+		}
+	}
+	return true
+}
 
 func getTimebase() {
 	C.mach_timebase_info(&timebaseInfo)
+}
+
+func computeProcessCPUPercent(totalTimeNs uint64, now time.Time, prev ProcessTimeState, hasPrev bool, startUsec int64) float64 {
+	if !hasPrev || prev.StartUsec != startUsec || totalTimeNs <= prev.Time {
+		return 0.0
+	}
+	wallDelta := now.Sub(prev.Timestamp).Nanoseconds()
+	if wallDelta <= 0 {
+		return 0.0
+	}
+	return (float64(totalTimeNs-prev.Time) / float64(wallDelta)) * 100.0
 }
 
 func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[int]ProcessTimeState, totalMem uint64, numer, denom uint64) (ProcessMetrics, int, ProcessTimeState, bool) {
@@ -94,17 +139,16 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 		return ProcessMetrics{}, 0, ProcessTimeState{}, false
 	}
 
-	comm := C.GoString(&kp.kp_proc.p_comm[0])
-	createSec := int64(C.get_proc_starttime(kp))
-
-	// Fast path: reuse full command name to avoid heavy proc_pidpath syscall on every tick.
-	// p_comm is a 16-byte truncation of the full name, so check if cached command starts with it.
-	if prevState, ok := prevProcessTimes[pid]; ok && prevState.CreateSec == createSec && prevState.Command != "" && strings.HasPrefix(prevState.Command, comm) {
+	startUsec := int64(C.get_proc_start_usec(kp))
+	prevState, hasPrev := prevProcessTimes[pid]
+	sameProcess := hasPrev && prevState.StartUsec == startUsec
+	var comm string
+	if sameProcess && cCommMatchesPrefix(prevState.Command, &kp.kp_proc.p_comm[0]) {
 		comm = prevState.Command
 	} else {
-		var pathBuf [C.PROC_PIDPATHINFO_MAXSIZE]C.char
-		if C.proc_pidpath(C.int(pid), unsafe.Pointer(&pathBuf), C.PROC_PIDPATHINFO_MAXSIZE) > 0 {
-			fullPath := C.GoString(&pathBuf[0])
+		comm = C.GoString(&kp.kp_proc.p_comm[0])
+		if C.proc_pidpath(C.int(pid), unsafe.Pointer(&procPathBufScratch[0]), C.PROC_PIDPATHINFO_MAXSIZE) > 0 {
+			fullPath := C.GoString(&procPathBufScratch[0])
 			comm = filepath.Base(fullPath)
 		}
 	}
@@ -113,7 +157,7 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 	vszBytes := int64(0)
 	totalTimeNs := uint64(0)
 
-	taskInfo := &procTaskInfoScratch // caller holds prevProcessTimesMutex
+	taskInfo := &procTaskInfoScratch
 	*taskInfo = C.struct_proc_taskinfo{}
 	ret := C.proc_pidinfo(C.int(pid), C.PROC_PIDTASKINFO, 0, unsafe.Pointer(taskInfo), C.int(C.sizeof_struct_proc_taskinfo))
 	if ret == C.int(C.sizeof_struct_proc_taskinfo) {
@@ -123,20 +167,22 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 		totalTimeNs = (rawTime * numer) / denom
 	}
 
-	cpuPercent := 0.0
-	if prevState, ok := prevProcessTimes[pid]; ok {
-		timeDelta := totalTimeNs - prevState.Time
-		wallDelta := now.Sub(prevState.Timestamp).Nanoseconds()
-		if wallDelta > 0 && timeDelta > 0 {
-			cpuPercent = (float64(timeDelta) / float64(wallDelta)) * 100.0
-		}
+	cpuPercent := computeProcessCPUPercent(totalTimeNs, now, prevState, hasPrev, startUsec)
+
+	var timeStr string
+	if sameProcess && prevState.Time == totalTimeNs && prevState.TimeStr != "" {
+		timeStr = prevState.TimeStr
+	} else {
+		totalSeconds := float64(totalTimeNs) / 1e9
+		timeStr = formatTime(totalSeconds)
 	}
 
 	newState := ProcessTimeState{
 		Time:      totalTimeNs,
 		Timestamp: now,
 		Command:   comm,
-		CreateSec: createSec,
+		TimeStr:   timeStr,
+		StartUsec: startUsec,
 	}
 
 	memPercent := 0.0
@@ -148,9 +194,6 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 
 	uid := uint32(kp.kp_eproc.e_ucred.cr_uid)
 	user := getUsername(uid)
-
-	totalSeconds := float64(totalTimeNs) / 1e9
-	timeStr := formatTime(totalSeconds)
 
 	pm := ProcessMetrics{
 		PID:         pid,
@@ -164,6 +207,7 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 		Started:     "",
 		Time:        timeStr,
 		LastUpdated: now,
+		StartUsec:   startUsec,
 	}
 	return pm, pid, newState, true
 }
@@ -251,15 +295,10 @@ func getAllProcesses(systemGpuPercent float64) ([]ProcessMetrics, error) {
 	processes := make([]ProcessMetrics, 0, count)
 	now := time.Now()
 
-	nextProcessTimes := make(map[int]ProcessTimeState, len(prevProcessTimes))
+	clear(nextProcessTimesScratch)
+	nextProcessTimes := nextProcessTimesScratch
 
-	mibMem := []C.int{6, 24}
-	var memSize C.uint64_t
-	memLen := C.size_t(unsafe.Sizeof(memSize))
-	totalMem := uint64(0)
-	if _, err := C.sysctl(&mibMem[0], 2, unsafe.Pointer(&memSize), &memLen, nil, 0); err == nil {
-		totalMem = uint64(memSize)
-	}
+	totalMem := getProcTotalMem()
 
 	timebaseOnce.Do(getTimebase)
 	numer := uint64(timebaseInfo.numer)
@@ -276,6 +315,7 @@ func getAllProcesses(systemGpuPercent float64) ([]ProcessMetrics, error) {
 		}
 	}
 
+	nextProcessTimesScratch = prevProcessTimes
 	prevProcessTimes = nextProcessTimes
 
 	updateProcessGPUMetrics(processes, now, systemGpuPercent)
@@ -284,6 +324,8 @@ func getAllProcesses(systemGpuPercent float64) ([]ProcessMetrics, error) {
 }
 
 // updateProcessGPUMetrics calculates per-process GPU usage and updates process metrics
+var gpuMsPerSecScratch = make(map[int]float64)
+
 func updateProcessGPUMetrics(processes []ProcessMetrics, now time.Time, systemGpuPercent float64) {
 	gpuProcessStatsMutex.Lock()
 	defer gpuProcessStatsMutex.Unlock()
@@ -294,14 +336,14 @@ func updateProcessGPUMetrics(processes []ProcessMetrics, now time.Time, systemGp
 		gpuElapsed = 1
 	}
 
-	gpuMsPerSec := make(map[int]float64)
+	clear(gpuMsPerSecScratch)
 	var totalRawGpuMs float64
 	if currentGPUStats != nil && lastGPUProcessStats != nil {
 		for pid, currentTime := range currentGPUStats {
 			if prevTime, ok := lastGPUProcessStats[pid]; ok && currentTime >= prevTime {
 				deltaNs := currentTime - prevTime
 				gpuMs := float64(deltaNs) / gpuElapsed / 1_000_000
-				gpuMsPerSec[pid] = gpuMs
+				gpuMsPerSecScratch[pid] = gpuMs
 				totalRawGpuMs += gpuMs
 			}
 		}
@@ -315,7 +357,7 @@ func updateProcessGPUMetrics(processes []ProcessMetrics, now time.Time, systemGp
 	}
 
 	for i := range processes {
-		if gpuMs, ok := gpuMsPerSec[processes[i].PID]; ok {
+		if gpuMs, ok := gpuMsPerSecScratch[processes[i].PID]; ok {
 			processes[i].GPU = gpuMs * scaleFactor
 		}
 	}
@@ -719,9 +761,24 @@ func updateKillModal() {
 	}
 }
 
-func showKillModal(pid int) {
+// processStartUsec returns when the process now holding pid started, in µs
+// since the epoch, and false if there is no such process.
+func processStartUsec(pid int) (int64, bool) {
+	mib := []C.int{C.CTL_KERN, C.KERN_PROC, C.KERN_PROC_PID, C.int(pid)}
+	var kp C.struct_kinfo_proc
+	size := C.size_t(C.sizeof_struct_kinfo_proc)
+	if ret, _ := C.sysctl(&mib[0], 4, unsafe.Pointer(&kp), &size, nil, 0); ret != 0 || size == 0 {
+		return 0, false
+	}
+	return int64(C.get_proc_start_usec(&kp)), true
+}
+
+// showKillModal asks to confirm killing the process that had pid and started
+// at startUsec; executeKill signals nothing else.
+func showKillModal(pid int, startUsec int64) {
 	killPending = true
 	killPID = pid
+	killStartUsec = startUsec
 	confirmModal.ActiveButtonIndex = 1
 
 	if len(confirmModal.Buttons) >= 2 {
@@ -765,7 +822,11 @@ func handleKillPending(e ui.Event) {
 }
 
 func executeKill() {
-	if err := syscall.Kill(killPID, syscall.SIGTERM); err == nil {
+	// The list or the modal may be old by now: do not signal a process that
+	// took over the PID of the one that was picked.
+	if start, ok := processStartUsec(killPID); !ok || start != killStartUsec {
+		stderrLogger.Printf("Not killing PID %d: the selected process has exited\n", killPID)
+	} else if err := syscall.Kill(killPID, syscall.SIGTERM); err == nil {
 		stderrLogger.Printf("Sent SIGTERM to PID %d\n", killPID)
 
 		if procs, err := getProcessList(lastGPUMetrics.ActivePercent); err == nil {

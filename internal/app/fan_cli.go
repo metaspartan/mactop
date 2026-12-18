@@ -199,7 +199,7 @@ func parseFanTargetSpec(spec string, fan FanInfo) (int, error) {
 	}
 	if pctStr, ok := strings.CutSuffix(s, "%"); ok {
 		pct, err := strconv.ParseFloat(pctStr, 64)
-		if err != nil || pct < 0 || pct > 100 {
+		if err != nil || math.IsNaN(pct) || math.IsInf(pct, 0) || pct < 0 || pct > 100 {
 			return 0, errFanSpecInvalid
 		}
 		if fan.MaxRPM <= fan.MinRPM {

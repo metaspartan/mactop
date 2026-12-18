@@ -816,3 +816,18 @@ func TestANEWattsOverrideExclavePowerState(t *testing.T) {
 		t.Fatalf("exclave idle after watts latch must keep percentage/watts title: got %q", got)
 	}
 }
+
+func TestGetTotalRAMGB(t *testing.T) {
+	mem, err := GetNativeMemoryMetrics()
+	if err != nil {
+		t.Fatalf("GetNativeMemoryMetrics: %v", err)
+	}
+	wantGB := int(mem.Total / (1024 * 1024 * 1024))
+	if wantGB <= 0 {
+		t.Fatalf("expected positive total memory from GetNativeMemoryMetrics, got %d", mem.Total)
+	}
+	gotGB := getTotalRAMGB()
+	if gotGB != wantGB {
+		t.Fatalf("getTotalRAMGB() = %d, want %d", gotGB, wantGB)
+	}
+}

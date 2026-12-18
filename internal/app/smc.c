@@ -1,7 +1,81 @@
 // smc.c
 #include "smc.h"
+#include <os/lock.h>
 #include <stdio.h>
 #include <string.h>
+
+#define SMC_KEYINFO_CACHE_SIZE 1024
+#define SMC_KEYINFO_CACHE_MASK (SMC_KEYINFO_CACHE_SIZE - 1)
+
+typedef struct {
+  io_connect_t conn;
+  unsigned int key;
+  SMCKeyData_keyInfo_t info;
+  unsigned char valid;
+} SMCKeyInfoCacheEntry;
+
+static SMCKeyInfoCacheEntry g_smcKeyInfoCache[SMC_KEYINFO_CACHE_SIZE];
+static os_unfair_lock g_smcKeyInfoLock = OS_UNFAIR_LOCK_INIT;
+
+static unsigned int smcKeyInfoSlot(io_connect_t conn, unsigned int key) {
+  unsigned int h = key ^ ((unsigned int)conn * 2654435761u);
+  h ^= h >> 16;
+  return h & SMC_KEYINFO_CACHE_MASK;
+}
+
+static int smcKeyInfoCacheLookup(io_connect_t conn, unsigned int key,
+                                 SMCKeyData_keyInfo_t *out) {
+  unsigned int slot = smcKeyInfoSlot(conn, key);
+  os_unfair_lock_lock(&g_smcKeyInfoLock);
+  for (unsigned int i = 0; i < 8; i++) {
+    SMCKeyInfoCacheEntry *e =
+        &g_smcKeyInfoCache[(slot + i) & SMC_KEYINFO_CACHE_MASK];
+    if (!e->valid) {
+      break;
+    }
+    if (e->conn == conn && e->key == key) {
+      *out = e->info;
+      os_unfair_lock_unlock(&g_smcKeyInfoLock);
+      return 1;
+    }
+  }
+  os_unfair_lock_unlock(&g_smcKeyInfoLock);
+  return 0;
+}
+
+static void smcKeyInfoCacheStore(io_connect_t conn, unsigned int key,
+                                 const SMCKeyData_keyInfo_t *info) {
+  unsigned int slot = smcKeyInfoSlot(conn, key);
+  os_unfair_lock_lock(&g_smcKeyInfoLock);
+  for (unsigned int i = 0; i < 8; i++) {
+    SMCKeyInfoCacheEntry *e =
+        &g_smcKeyInfoCache[(slot + i) & SMC_KEYINFO_CACHE_MASK];
+    if (!e->valid || (e->conn == conn && e->key == key)) {
+      e->conn = conn;
+      e->key = key;
+      e->info = *info;
+      e->valid = 1;
+      os_unfair_lock_unlock(&g_smcKeyInfoLock);
+      return;
+    }
+  }
+  SMCKeyInfoCacheEntry *e = &g_smcKeyInfoCache[slot];
+  e->conn = conn;
+  e->key = key;
+  e->info = *info;
+  e->valid = 1;
+  os_unfair_lock_unlock(&g_smcKeyInfoLock);
+}
+
+static void smcKeyInfoCacheInvalidate(io_connect_t conn) {
+  os_unfair_lock_lock(&g_smcKeyInfoLock);
+  for (unsigned int i = 0; i < SMC_KEYINFO_CACHE_SIZE; i++) {
+    if (g_smcKeyInfoCache[i].valid && g_smcKeyInfoCache[i].conn == conn) {
+      g_smcKeyInfoCache[i].valid = 0;
+    }
+  }
+  os_unfair_lock_unlock(&g_smcKeyInfoLock);
+}
 
 static unsigned int SMCFourCC(const char *value) {
   return ((unsigned int)(unsigned char)value[0] << 24) |
@@ -69,7 +143,10 @@ io_connect_t SMCOpen(void) {
   return conn;
 }
 
-kern_return_t SMCClose(io_connect_t conn) { return IOServiceClose(conn); }
+kern_return_t SMCClose(io_connect_t conn) {
+  smcKeyInfoCacheInvalidate(conn);
+  return IOServiceClose(conn);
+}
 
 kern_return_t SMCCall(io_connect_t conn, int index,
                       SMCKeyData_t *inputStructure,
@@ -104,23 +181,21 @@ kern_return_t SMCReadKey(io_connect_t conn, const char *key,
   kern_return_t result;
   SMCKeyData_t inputStructure;
   SMCKeyData_t outputStructure;
+  SMCKeyData_keyInfo_t keyInfo;
 
   memset(&inputStructure, 0, sizeof(SMCKeyData_t));
   memset(&outputStructure, 0, sizeof(SMCKeyData_t));
   memset(val, 0, sizeof(SMCKeyData_t));
 
-  inputStructure.key = (key[0] << 24) | (key[1] << 16) | (key[2] << 8) | key[3];
-  inputStructure.data8 = SMC_CMD_READ_KEYINFO;
-
-  result =
-      SMCCallChecked(conn, KERNEL_INDEX_SMC, &inputStructure, &outputStructure);
+  result = SMCGetKeyInfo(conn, key, &keyInfo);
   if (result != kIOReturnSuccess) {
     return result;
   }
 
-  val->keyInfo.dataSize = outputStructure.keyInfo.dataSize;
-  val->keyInfo.dataType = outputStructure.keyInfo.dataType;
-  inputStructure.keyInfo.dataSize = val->keyInfo.dataSize;
+  val->keyInfo.dataSize = keyInfo.dataSize;
+  val->keyInfo.dataType = keyInfo.dataType;
+  inputStructure.key = SMCFourCC(key);
+  inputStructure.keyInfo.dataSize = keyInfo.dataSize;
   inputStructure.data8 = SMC_CMD_READ_BYTES;
 
   result =
@@ -259,6 +334,11 @@ kern_return_t SMCGetKeyFromIndex(io_connect_t conn, int index,
 
 kern_return_t SMCGetKeyInfo(io_connect_t conn, const char *key,
                             SMCKeyData_keyInfo_t *keyInfo) {
+  unsigned int fourcc = SMCFourCC(key);
+  if (smcKeyInfoCacheLookup(conn, fourcc, keyInfo)) {
+    return kIOReturnSuccess;
+  }
+
   kern_return_t result;
   SMCKeyData_t inputStructure;
   SMCKeyData_t outputStructure;
@@ -266,7 +346,7 @@ kern_return_t SMCGetKeyInfo(io_connect_t conn, const char *key,
   memset(&inputStructure, 0, sizeof(SMCKeyData_t));
   memset(&outputStructure, 0, sizeof(SMCKeyData_t));
 
-  inputStructure.key = (key[0] << 24) | (key[1] << 16) | (key[2] << 8) | key[3];
+  inputStructure.key = fourcc;
   inputStructure.data8 = SMC_CMD_READ_KEYINFO;
 
   result =
@@ -276,6 +356,7 @@ kern_return_t SMCGetKeyInfo(io_connect_t conn, const char *key,
   }
 
   *keyInfo = outputStructure.keyInfo;
+  smcKeyInfoCacheStore(conn, fourcc, keyInfo);
   return kIOReturnSuccess;
 }
 

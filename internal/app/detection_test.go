@@ -21,6 +21,10 @@ func TestParseOSC11Response(t *testing.T) {
 	}{
 		{"white background", "\033]11;rgb:ffff/ffff/ffff\a", true, false},
 		{"black background", "\033]11;rgb:0000/0000/0000\a", false, false},
+		{"2-digit white", "\033]11;rgb:ff/ff/ff\a", true, false},
+		{"3-digit white", "\033]11;rgb:fff/fff/fff\a", true, false},
+		{"1-digit white", "\033]11;rgb:f/f/f\a", true, false},
+		{"2-digit black", "\033]11;rgb:00/00/00\a", false, false},
 		{"st terminated", "\033]11;rgb:ffff/ffff/ffff\033\\", true, false},
 		{"no rgb payload", "\033]11;?\a", false, true},
 		{"short payload", "\033]11;rgb:ffff\a", false, true},

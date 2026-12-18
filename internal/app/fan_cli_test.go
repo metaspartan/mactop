@@ -44,6 +44,10 @@ func TestParseFanTargetSpec(t *testing.T) {
 		{"percent above 100", "150%", fan, 0, errFanSpecInvalid},
 		{"negative percent", "-5%", fan, 0, errFanSpecInvalid},
 		{"percent garbage", "abc%", fan, 0, errFanSpecInvalid},
+		{"nan percent", "NaN%", fan, 0, errFanSpecInvalid},
+		{"lowercase nan percent", "nan%", fan, 0, errFanSpecInvalid},
+		{"negative nan percent", "-NaN%", fan, 0, errFanSpecInvalid},
+		{"inf percent", "Inf%", fan, 0, errFanSpecInvalid},
 		{"max without max rpm", "max", testFan(0, 1000, 0), 0, errFanNoMaxRPM},
 		{"percent without range", "50%", testFan(0, 1000, 1000), 0, errFanNoMaxRPM},
 	}

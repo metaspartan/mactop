@@ -62,8 +62,15 @@ typedef struct {
     int show_network;
     int show_gpu_freq;
     double opacity;
-    char collapsed_sections[256]; // comma-separated ordered section names for collapsed mode
-    char expanded_order[512];     // comma-separated ordered section names for expanded mode
+    char theme[16];
+    char style[16];
+    char scale[16];
+    char position[16];
+    int show_sparklines;
+    int show_header;
+    int lock_position;
+    char collapsed_sections[256];
+    char expanded_order[512];
 
     char label_fps[32];
     char label_frame[32];
@@ -131,8 +138,9 @@ func applyOverlayConfig(sections string) {
 	ccfg.show_network = 1
 	ccfg.show_gpu_freq = 1
 	ccfg.opacity = 0.88
+	ccfg.show_sparklines = 1
+	ccfg.show_header = 1
 
-	// Apply opacity from CLI/env
 	if overlayOpacity > 0 {
 		if overlayOpacity < 0.15 {
 			overlayOpacity = 0.15
@@ -141,6 +149,20 @@ func applyOverlayConfig(sections string) {
 			overlayOpacity = 1.0
 		}
 		ccfg.opacity = C.double(overlayOpacity)
+	}
+
+	copyToCCharBuf(unsafe.Pointer(&ccfg.theme), normalizeOverlayTheme(os.Getenv("MACTOP_OVERLAY_THEME")), 16)
+	copyToCCharBuf(unsafe.Pointer(&ccfg.style), normalizeOverlayStyle(os.Getenv("MACTOP_OVERLAY_STYLE")), 16)
+	copyToCCharBuf(unsafe.Pointer(&ccfg.scale), normalizeOverlayScale(os.Getenv("MACTOP_OVERLAY_SCALE")), 16)
+	copyToCCharBuf(unsafe.Pointer(&ccfg.position), normalizeOverlayPosition(os.Getenv("MACTOP_OVERLAY_POSITION")), 16)
+	if os.Getenv("MACTOP_OVERLAY_SPARKLINES") == "0" {
+		ccfg.show_sparklines = 0
+	}
+	if os.Getenv("MACTOP_OVERLAY_HEADER") == "0" {
+		ccfg.show_header = 0
+	}
+	if os.Getenv("MACTOP_OVERLAY_LOCKED") == "1" {
+		ccfg.lock_position = 1
 	}
 
 	// If sections are specified via CLI, disable all then enable only requested
@@ -411,9 +433,46 @@ func startOverlayProcess() error {
 		effectiveOpacity = *overlayCfg.Opacity
 	}
 
+	effectiveTheme := overlayCfg.Theme
+	if overlayTheme != "" {
+		effectiveTheme = normalizeOverlayTheme(overlayTheme)
+	}
+	effectiveStyle := overlayCfg.Style
+	if overlayStyle != "" {
+		effectiveStyle = normalizeOverlayStyle(overlayStyle)
+	}
+	effectiveScale := overlayCfg.Scale
+	if overlayScale != "" {
+		effectiveScale = normalizeOverlayScale(overlayScale)
+	}
+	effectivePosition := overlayCfg.Position
+	if overlayPosition != "" {
+		effectivePosition = normalizeOverlayPosition(overlayPosition)
+	}
+	sparklinesVal := "1"
+	if overlayCfg.ShowSparklines != nil && !*overlayCfg.ShowSparklines {
+		sparklinesVal = "0"
+	}
+	headerVal := "1"
+	if overlayCfg.ShowHeader != nil && !*overlayCfg.ShowHeader {
+		headerVal = "0"
+	}
+
+	lockedVal := "0"
+	if overlayCfg.LockPosition != nil && *overlayCfg.LockPosition {
+		lockedVal = "1"
+	}
+
 	cmd.Env = append(os.Environ(),
 		"MACTOP_OVERLAY_SECTIONS="+overlaySections,
 		fmt.Sprintf("MACTOP_OVERLAY_OPACITY=%.2f", effectiveOpacity),
+		"MACTOP_OVERLAY_THEME="+effectiveTheme,
+		"MACTOP_OVERLAY_STYLE="+effectiveStyle,
+		"MACTOP_OVERLAY_SCALE="+effectiveScale,
+		"MACTOP_OVERLAY_POSITION="+effectivePosition,
+		"MACTOP_OVERLAY_SPARKLINES="+sparklinesVal,
+		"MACTOP_OVERLAY_HEADER="+headerVal,
+		"MACTOP_OVERLAY_LOCKED="+lockedVal,
 		"MACTOP_OVERLAY_COLLAPSED="+collapsedStr,
 		"MACTOP_OVERLAY_EXPANDED="+expandedStr,
 		"MACTOP_LANG="+resolvedLanguage,

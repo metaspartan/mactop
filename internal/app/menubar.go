@@ -52,6 +52,7 @@ typedef struct {
     double tflops_fp32;
     char rdma_status[64];
     double dram_bw_combined_gbs;
+    double ane_bw_combined_gbs;
     int fan_count;
     int fan_rpm[4];
     char fan_name[4][32];
@@ -106,6 +107,12 @@ typedef struct {
     char ane_color[8];
     char mem_color[8];
     char label_color[8];
+    char bar_order[64];
+    char cpu_icon[48];
+    char gpu_icon[48];
+    char ane_icon[48];
+    char mem_icon[48];
+    char power_icon[48];
 } menubar_config_t;
 
 // One row of the panel's process list.
@@ -426,6 +433,12 @@ func applyMenuBarConfig() {
 	copyColorToCBuf(&ccfg.ane_color, mbCfg.ANEColor)
 	copyColorToCBuf(&ccfg.mem_color, mbCfg.MemColor)
 	copyColorToCBuf(&ccfg.label_color, mbCfg.LabelColor)
+	copyToCChars(ccfg.bar_order[:], normalizeMenuBarOrder(mbCfg.BarOrder))
+	copyToCChars(ccfg.cpu_icon[:], mbCfg.CPUIcon)
+	copyToCChars(ccfg.gpu_icon[:], mbCfg.GPUIcon)
+	copyToCChars(ccfg.ane_icon[:], mbCfg.ANEIcon)
+	copyToCChars(ccfg.mem_icon[:], mbCfg.MemIcon)
+	copyToCChars(ccfg.power_icon[:], mbCfg.PowerIcon)
 	C.setMenuBarConfig(&ccfg)
 }
 
@@ -440,7 +453,7 @@ func cBoolToPtr(v C.int) *bool {
 //export GoSaveMenuBarConfig
 func GoSaveMenuBarConfig(sparklineWidth, sparklineHeight, showCPU, showGPU, showANE, showMem, showPower, showPercent, showEffective, showCPUCores, showTempFans, gpuArea,
 	fontSize, powerFontSize, historyMinutes, itemSpacing, systemColors, colorGraphs C.int,
-	cpuHex, gpuHex, aneHex, memHex, labelHex *C.char) {
+	cpuHex, gpuHex, aneHex, memHex, labelHex, cpuIcon, gpuIcon, aneIcon, memIcon, powerIcon *C.char) {
 	if currentConfig.MenuBar == nil {
 		currentConfig.MenuBar = &MenuBarConfig{}
 	}
@@ -493,6 +506,21 @@ func GoSaveMenuBarConfig(sparklineWidth, sparklineHeight, showCPU, showGPU, show
 	}
 	if labelHex != nil {
 		m.LabelColor = C.GoString(labelHex)
+	}
+	if cpuIcon != nil {
+		m.CPUIcon = C.GoString(cpuIcon)
+	}
+	if gpuIcon != nil {
+		m.GPUIcon = C.GoString(gpuIcon)
+	}
+	if aneIcon != nil {
+		m.ANEIcon = C.GoString(aneIcon)
+	}
+	if memIcon != nil {
+		m.MemIcon = C.GoString(memIcon)
+	}
+	if powerIcon != nil {
+		m.PowerIcon = C.GoString(powerIcon)
 	}
 
 	saveConfig()
@@ -716,6 +744,7 @@ func updateMenuBarFromPayload(p MenuBarMetricsPayload) {
 
 	// DRAM Bandwidth
 	cm.dram_bw_combined_gbs = C.double(p.CPUMetrics.DRAMBWCombined)
+	cm.ane_bw_combined_gbs = C.double(p.CPUMetrics.ANEBW)
 
 	// SysInfo Mapping
 	cm.gpu_core_count = C.int(p.SysInfo.GPUCoreCount)
