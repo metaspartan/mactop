@@ -43,6 +43,11 @@ func TestNormalizeLanguageTag(t *testing.T) {
 		{"zh POSIX TW", "zh_TW.UTF-8", "zh-Hant"},
 		{"zh POSIX HK", "zh_HK.UTF-8", "zh-Hant"},
 		{"mixed case Hant", "ZH-hAnT-tw", "zh-Hant"},
+		{"japanese calendar modifier", "ja@calendar=japanese", "ja"},
+		{"german euro modifier", "de@euro", "de"},
+		{"german POSIX modifier", "de_DE.UTF-8@euro", "de"},
+		{"zh-TW calendar modifier", "zh-TW@calendar=roc", "zh-Hant"},
+		{"zh_HK collation modifier", "zh_HK@collation=stroke", "zh-Hant"},
 	}
 
 	for _, tc := range cases {
@@ -185,6 +190,8 @@ func TestInitLoadsOnlyRequestedCatalogs(t *testing.T) {
 		{"ru", []string{"en", "ru"}},
 		{"ru_RU.UTF-8", []string{"en", "ru"}},
 		{"zh-TW", []string{"en", "zh", "zh-Hant"}},
+		{"ja@calendar=japanese", []string{"en", "ja"}},
+		{"zh-TW@calendar=roc", []string{"en", "zh", "zh-Hant"}},
 		{"xx", []string{"en"}},
 	}
 	for _, tc := range cases {
@@ -204,11 +211,17 @@ func TestInitStillTranslates(t *testing.T) {
 	const id = "Headless_ErrorInitMetrics"
 	Init("en")
 	en := T(id)
-	for _, lang := range []string{"ru", "zh-TW", "ja-JP"} {
+	for _, lang := range []string{"ru", "zh-TW", "ja-JP", "ja@calendar=japanese"} {
 		Init(lang)
 		if got := T(id); got == en || got == id {
 			t.Errorf("Init(%q): T(%q) = %q, want a translation different from en %q", lang, id, got, en)
 		}
+	}
+	Init("zh-Hant")
+	zhHant := T(id)
+	Init("zh-TW@calendar=roc")
+	if got := T(id); got != zhHant {
+		t.Errorf("Init(%q): T(%q) = %q, want %q", "zh-TW@calendar=roc", id, got, zhHant)
 	}
 	Init("xx")
 	if got := T(id); got != en {
