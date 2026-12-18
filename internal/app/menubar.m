@@ -1859,24 +1859,29 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
     }
     alert.accessoryView = input;
     [alert.window setInitialFirstResponder:input];
+    BOOL updated = NO;
     NSModalResponse resp = [alert runModal];
     if (resp == NSAlertFirstButtonReturn) {
       NSString *entered = [input.stringValue
           stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-      if (entered.length > 0 &&
+      const char *utf8 = [entered UTF8String];
+      if (entered.length > 0 && utf8 && strlen(utf8) < 48 &&
           [NSImage imageWithSystemSymbolName:entered accessibilityDescription:nil] != nil) {
         if ([entered isEqualToString:defaultSym]) {
           dest[0] = '\0';
         } else {
-          strlcpy(dest, [entered UTF8String], 48);
+          strlcpy(dest, utf8, 48);
         }
+        updated = YES;
       } else {
         NSBeep();
       }
     }
     selectIconPopup(popup, dest, defaultSym);
-    refreshAllMenuColors();
-    persistConfig();
+    if (updated) {
+      refreshAllMenuColors();
+      persistConfig();
+    }
     return;
   }
 

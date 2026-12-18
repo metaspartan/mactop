@@ -10,10 +10,6 @@ package app
 #include <mach/mach_init.h>
 #include <mach/mach_time.h>
 
-static inline time_t get_proc_starttime(struct kinfo_proc *kp) {
-    return kp->kp_proc.p_un.__p_starttime.tv_sec;
-}
-
 static inline int64_t get_proc_start_usec(struct kinfo_proc *kp) {
     struct timeval tv = kp->kp_proc.p_un.__p_starttime;
     return (int64_t)tv.tv_sec * 1000000 + tv.tv_usec;
@@ -74,7 +70,7 @@ type ProcessTimeState struct {
 	Timestamp time.Time
 	Command   string
 	TimeStr   string
-	CreateSec int64
+	StartUsec int64
 }
 
 var prevProcessTimes = make(map[int]ProcessTimeState)
@@ -126,16 +122,28 @@ func getTimebase() {
 	C.mach_timebase_info(&timebaseInfo)
 }
 
+func computeProcessCPUPercent(totalTimeNs uint64, now time.Time, prev ProcessTimeState, hasPrev bool, startUsec int64) float64 {
+	if !hasPrev || prev.StartUsec != startUsec || totalTimeNs <= prev.Time {
+		return 0.0
+	}
+	wallDelta := now.Sub(prev.Timestamp).Nanoseconds()
+	if wallDelta <= 0 {
+		return 0.0
+	}
+	return (float64(totalTimeNs-prev.Time) / float64(wallDelta)) * 100.0
+}
+
 func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[int]ProcessTimeState, totalMem uint64, numer, denom uint64) (ProcessMetrics, int, ProcessTimeState, bool) {
 	pid := int(kp.kp_proc.p_pid)
 	if pid == 0 {
 		return ProcessMetrics{}, 0, ProcessTimeState{}, false
 	}
 
-	createSec := int64(C.get_proc_starttime(kp))
+	startUsec := int64(C.get_proc_start_usec(kp))
 	prevState, hasPrev := prevProcessTimes[pid]
+	sameProcess := hasPrev && prevState.StartUsec == startUsec
 	var comm string
-	if hasPrev && prevState.CreateSec == createSec && cCommMatchesPrefix(prevState.Command, &kp.kp_proc.p_comm[0]) {
+	if sameProcess && cCommMatchesPrefix(prevState.Command, &kp.kp_proc.p_comm[0]) {
 		comm = prevState.Command
 	} else {
 		comm = C.GoString(&kp.kp_proc.p_comm[0])
@@ -149,7 +157,7 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 	vszBytes := int64(0)
 	totalTimeNs := uint64(0)
 
-	taskInfo := &procTaskInfoScratch // caller holds prevProcessTimesMutex
+	taskInfo := &procTaskInfoScratch
 	*taskInfo = C.struct_proc_taskinfo{}
 	ret := C.proc_pidinfo(C.int(pid), C.PROC_PIDTASKINFO, 0, unsafe.Pointer(taskInfo), C.int(C.sizeof_struct_proc_taskinfo))
 	if ret == C.int(C.sizeof_struct_proc_taskinfo) {
@@ -159,17 +167,10 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 		totalTimeNs = (rawTime * numer) / denom
 	}
 
-	cpuPercent := 0.0
-	if hasPrev {
-		timeDelta := totalTimeNs - prevState.Time
-		wallDelta := now.Sub(prevState.Timestamp).Nanoseconds()
-		if wallDelta > 0 && timeDelta > 0 {
-			cpuPercent = (float64(timeDelta) / float64(wallDelta)) * 100.0
-		}
-	}
+	cpuPercent := computeProcessCPUPercent(totalTimeNs, now, prevState, hasPrev, startUsec)
 
 	var timeStr string
-	if hasPrev && prevState.Time == totalTimeNs && prevState.TimeStr != "" {
+	if sameProcess && prevState.Time == totalTimeNs && prevState.TimeStr != "" {
 		timeStr = prevState.TimeStr
 	} else {
 		totalSeconds := float64(totalTimeNs) / 1e9
@@ -181,7 +182,7 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 		Timestamp: now,
 		Command:   comm,
 		TimeStr:   timeStr,
-		CreateSec: createSec,
+		StartUsec: startUsec,
 	}
 
 	memPercent := 0.0
@@ -206,7 +207,7 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 		Started:     "",
 		Time:        timeStr,
 		LastUpdated: now,
-		StartUsec:   int64(C.get_proc_start_usec(kp)),
+		StartUsec:   startUsec,
 	}
 	return pm, pid, newState, true
 }
