@@ -1,6 +1,7 @@
 package app
 
 /*
+#include <stdint.h>
 #include <sys/types.h>
 #include <sys/sysctl.h>
 #include <stdlib.h>
@@ -160,6 +161,19 @@ func sysctlIntByName(name string) (int, error) {
 	return int(val), nil
 }
 
+// sysctlUint64ByName reads a 64-bit unsigned sysctl value directly via the C API.
+func sysctlUint64ByName(name string) (uint64, error) {
+	cName := C.CString(name)
+	defer C.free(unsafe.Pointer(cName))
+
+	var val C.uint64_t
+	size := C.size_t(unsafe.Sizeof(val))
+	if C.sysctlbyname(cName, unsafe.Pointer(&val), &size, nil, 0) != 0 {
+		return 0, fmt.Errorf("sysctl uint64 query failed for %s", name)
+	}
+	return uint64(val), nil
+}
+
 func getCPUInfo() map[string]string {
 	cpuInfoDict := make(map[string]string)
 
@@ -255,11 +269,11 @@ func getGPUCores() string {
 
 // getTotalRAMGB returns the total installed system memory in gigabytes.
 func getTotalRAMGB() int {
-	memBytes, err := sysctlIntByName("hw.memsize")
-	if err != nil || memBytes <= 0 {
+	memBytes, err := sysctlUint64ByName("hw.memsize")
+	if err != nil || memBytes == 0 {
 		return 0
 	}
-	return memBytes / (1024 * 1024 * 1024)
+	return int(memBytes / (1024 * 1024 * 1024))
 }
 
 // GetGPUMaxFreqMHz returns a reasonable nominal maximum GPU frequency
