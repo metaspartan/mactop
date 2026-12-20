@@ -4715,8 +4715,9 @@ static void buildMenu(void) {
     panel.opaque = NO;
     panel.backgroundColor = [NSColor clearColor];
     panel.hasShadow = YES;
-    panel.level = NSPopUpMenuWindowLevel;
+    // floatingPanel resets the level to NSFloatingWindowLevel, so set it first.
     panel.floatingPanel = YES;
+    panel.level = NSPopUpMenuWindowLevel;
     panel.hidesOnDeactivate = NO;
     panel.releasedWhenClosed = NO;
     panel.collectionBehavior = NSWindowCollectionBehaviorMoveToActiveSpace |
