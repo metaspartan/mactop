@@ -4502,6 +4502,7 @@ static void buildMenu(void) {
     g_delegate.swapUsedItem = makeMetricItem(localize(@"Menu_Used"), dash);
     g_delegate.swapInItem = makeMetricItem(localize(@"Menu_SwapIn"), dash);
     g_delegate.swapOutItem = makeMetricItem(localize(@"Menu_SwapOut"), dash);
+    MactopRow *loadHeader = makeHeaderItem(localize(@"Menu_LOAD_AVERAGE"));
     g_delegate.cpuLoadItem = makeMetricItem(localize(@"Menu_Load"), dash);
 
     MactopRow *netHeader = makeHeaderItem(localize(@"Menu_NETWORK"));
@@ -4698,7 +4699,7 @@ static void buildMenu(void) {
         @[
           cpuHeader, g_delegate.cpuUsageItem,
           g_delegate.cpuEClusterItem, g_delegate.cpuPClusterItem,
-          g_delegate.cpuSClusterItem, g_delegate.cpuLoadItem
+          g_delegate.cpuSClusterItem
         ],
         @[
           gpuHeader, g_delegate.gpuUsageItem, g_delegate.gpuEffectiveItem,
@@ -4728,7 +4729,9 @@ static void buildMenu(void) {
         @[
           netHeader, g_delegate.netItem, g_delegate.netOutItem,
           g_delegate.netLinkItem, g_delegate.rdmaItem
-        ]
+        ],
+        // Over the last 1, 5 and 15 minutes, in one row.
+        @[ loadHeader, g_delegate.cpuLoadItem ]
       ],
       // What the machine draws, and the fans that carry it away.
       @[
