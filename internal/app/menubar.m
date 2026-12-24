@@ -3604,9 +3604,22 @@ static NSString *netUpLabel(void) {
   return [NSString stringWithFormat:@"\u2191 %@", localize(@"Menu_Upload")];
 }
 
+// Every save of the config goes through this one queue, in the order it was
+// asked for. The Go side changes the config and serializes it without a
+// lock, so two saves at once - the settings and the panel's arrangement,
+// as Reset to Defaults asks for - could lose one of them.
+static dispatch_queue_t configSaveQueue(void) {
+  static dispatch_queue_t queue;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    queue = dispatch_queue_create("mactop.menubar.config-save",
+                                  DISPATCH_QUEUE_SERIAL);
+  });
+  return queue;
+}
+
 static void persistConfig(void) {
-  dispatch_async(
-      dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+  dispatch_async(configSaveQueue(), ^{
         GoSaveMenuBarConfig(
             g_config.sparkline_width, g_config.sparkline_height,
             g_config.show_cpu, g_config.show_gpu, g_config.show_ane,
@@ -4321,10 +4334,9 @@ static void savePanelLayout(void) {
           sizeof(g_config.panel_sections));
   strlcpy(g_config.panel_graphs, graphs.UTF8String,
           sizeof(g_config.panel_graphs));
-  dispatch_async(
-      dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
-        GoSaveMenuBarPanelLayout(sections.UTF8String, graphs.UTF8String);
-      });
+  dispatch_async(configSaveQueue(), ^{
+    GoSaveMenuBarPanelLayout(sections.UTF8String, graphs.UTF8String);
+  });
 }
 
 static void resetPanelLayout(void) {
