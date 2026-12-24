@@ -4692,8 +4692,8 @@ static void buildMenu(void) {
         });
 
     g_panelColumns = @[
-      // What works and how hard: the processor, the graphics, the memory,
-      // and the fans that answer for it.
+      // What works and how hard: the processor, the graphics, the memory
+      // and what of it went to disk.
       @[
         @[
           cpuHeader, g_delegate.cpuUsageItem,
@@ -4709,8 +4709,8 @@ static void buildMenu(void) {
           g_delegate.memPressureItem, g_delegate.dramBwItem
         ],
         @[
-          g_delegate.fanHeaderItem, g_delegate.fan0Item, g_delegate.fan1Item,
-          g_delegate.fan2Item, g_delegate.fan3Item
+          swapHeader, g_delegate.swapUsedItem, g_delegate.swapInItem,
+          g_delegate.swapOutItem
         ]
       ],
       // The temperatures, and what goes in and out.
@@ -4726,14 +4726,11 @@ static void buildMenu(void) {
           g_delegate.diskFreeItem
         ],
         @[
-          swapHeader, g_delegate.swapUsedItem, g_delegate.swapInItem,
-          g_delegate.swapOutItem
-        ],
-        @[
           netHeader, g_delegate.netItem, g_delegate.netOutItem,
           g_delegate.netLinkItem, g_delegate.rdmaItem
         ]
       ],
+      // What the machine draws, and the fans that carry it away.
       @[
         @[
           // The parts first, System last among them as what is left over,
@@ -4746,6 +4743,10 @@ static void buildMenu(void) {
           g_delegate.powerFansItem,
           g_delegate.powerPackageItem, g_delegate.powerTotalItem,
           g_delegate.powerBatteryItem, g_delegate.powerAdapterItem
+        ],
+        @[
+          g_delegate.fanHeaderItem, g_delegate.fan0Item, g_delegate.fan1Item,
+          g_delegate.fan2Item, g_delegate.fan3Item
         ]
       ]
     ];
