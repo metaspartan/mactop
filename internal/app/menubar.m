@@ -110,6 +110,7 @@ typedef struct {
   int item_spacing;
   int system_colors;
   int color_graphs;
+  int all_processes;
   char cpu_color[8];
   char gpu_color[8];
   char ane_color[8];
@@ -139,6 +140,8 @@ extern void GoSaveMenuBarConfig(
                                 const char *cpuIcon, const char *gpuIcon,
                                 const char *aneIcon, const char *memIcon,
                                 const char *powerIcon);
+
+extern void GoSaveMenuBarAllProcesses(int on);
 
 // One row of the panel's process list, as GoMenuBarProcesses fills it.
 typedef struct {
@@ -175,6 +178,7 @@ static menubar_config_t g_config = {
     .item_spacing = 6,
     .system_colors = 1,
     .color_graphs = 1,
+    .all_processes = 1,
     .cpu_color = "",
     .gpu_color = "",
     .ane_color = "",
@@ -891,6 +895,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSSwitch *percentCheck;
 @property(strong) NSSwitch *effectiveCheck;
 @property(strong) NSSwitch *gpuAreaCheck;
+@property(strong) NSSwitch *allProcessesCheck;
 @property(strong) NSSwitch *coresCheck;
 @property(strong) NSSwitch *tempFansCheck;
 @property(strong) NSSwitch *systemColorsCheck;
@@ -1343,7 +1348,7 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
                    width:rightW];
   y += 22;
 
-  CGFloat leftCardH = 10 * rowH + 12;
+  CGFloat leftCardH = 11 * rowH + 12;
   MactopSettingsCardView *leftCard = [[MactopSettingsCardView alloc]
       initWithFrame:NSMakeRect(leftX, y, leftW, leftCardH)];
   [view addSubview:leftCard];
@@ -1442,6 +1447,17 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
                             outLabel:&tmpLbl];
   _gpuAreaLabel = tmpLbl;
   _gpuAreaCheck.toolTip = localize(@"Menu_GPUAreaHint");
+  cy += rowH;
+  [self addCardDividerTo:leftCard atY:cy width:leftW];
+  // How the panel's process list gets its figures: from the kernel alone,
+  // which describes only the user's own processes, or with ps for the rest.
+  _allProcessesCheck = [self addSwitchRow:@"Menu_AllProcesses"
+                                   symbol:@"person.2"
+                                   indent:0
+                                       to:leftCard
+                                      atY:cy
+                                    width:leftW
+                                 outLabel:NULL];
 
   CGFloat rightCardH = 4 * sliderRowH + 12;
   MactopSettingsCardView *rightCard = [[MactopSettingsCardView alloc]
@@ -1647,6 +1663,7 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
   g_config.history_minutes = 5;
   g_config.system_colors = 1;
   g_config.color_graphs = 1;
+  g_config.all_processes = 1;
   g_config.cpu_color[0] = '\0';
   g_config.gpu_color[0] = '\0';
   g_config.ane_color[0] = '\0';
@@ -1698,6 +1715,9 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
       useSystemColors() ? NSControlStateValueOn : NSControlStateValueOff;
   _colorGraphsCheck.state =
       useColorGraphs() ? NSControlStateValueOn : NSControlStateValueOff;
+  _allProcessesCheck.state = g_config.all_processes != 0
+                                 ? NSControlStateValueOn
+                                 : NSControlStateValueOff;
   _coresCheck.enabled = g_config.show_cpu != 0;
   _coresLabel.textColor = g_config.show_cpu != 0
                               ? [NSColor labelColor]
@@ -1766,6 +1786,8 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
                                 : [NSColor disabledControlTextColor];
   g_config.system_colors = _systemColorsCheck.state == NSControlStateValueOn;
   g_config.color_graphs = _colorGraphsCheck.state == NSControlStateValueOn;
+  g_config.all_processes =
+      _allProcessesCheck.state == NSControlStateValueOn;
   _coresCheck.enabled = g_config.show_cpu != 0;
   _coresLabel.textColor = g_config.show_cpu != 0
                               ? [NSColor labelColor]
@@ -3581,6 +3603,7 @@ static void persistConfig(void) {
             g_config.gpu_color, g_config.ane_color, g_config.mem_color,
             g_config.label_color, g_config.cpu_icon, g_config.gpu_icon,
             g_config.ane_icon, g_config.mem_icon, g_config.power_icon);
+        GoSaveMenuBarAllProcesses(g_config.all_processes);
       });
 }
 
