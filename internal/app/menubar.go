@@ -529,19 +529,6 @@ func GoSaveMenuBarConfig(sparklineWidth, sparklineHeight, showCPU, showGPU, show
 	saveConfig()
 }
 
-// GoSaveMenuBarAllProcesses is called from ObjC with the state of the
-// "processes of all users" switch.
-//
-//export GoSaveMenuBarAllProcesses
-func GoSaveMenuBarAllProcesses(on C.int) {
-	if currentConfig.MenuBar == nil {
-		currentConfig.MenuBar = &MenuBarConfig{}
-	}
-	currentConfig.MenuBar.AllProcesses = cBoolToPtr(on)
-	processesViaPS.Store(on != 0)
-	saveConfig()
-}
-
 // menubarProcessOrder is how the panel's process list is sorted.
 const (
 	menubarProcessByCPU = iota
@@ -603,6 +590,19 @@ func GoMenuBarProcesses(out *C.menubar_proc_t, limit, order C.int, systemGPUPerc
 		copyToCChars(row.user[:], p.User)
 	}
 	return C.int(len(top))
+}
+
+// GoSaveMenuBarAllProcesses is called from ObjC with the state of the
+// "processes of all users" switch.
+//
+//export GoSaveMenuBarAllProcesses
+func GoSaveMenuBarAllProcesses(on C.int) {
+	if currentConfig.MenuBar == nil {
+		currentConfig.MenuBar = &MenuBarConfig{}
+	}
+	currentConfig.MenuBar.AllProcesses = cBoolToPtr(on)
+	processesViaPS.Store(on != 0)
+	saveConfig()
 }
 
 // GoI18nT provides direct translation lookup to Objective-C

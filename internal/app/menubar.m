@@ -124,6 +124,7 @@ typedef struct {
   char power_icon[48];
 } menubar_config_t;
 
+extern void GoSaveMenuBarAllProcesses(int on);
 extern void GoSaveMenuBarConfig(
                                 int sparklineWidth, int sparklineHeight,
                                 int showCPU, int showGPU, int showANE,
@@ -140,8 +141,6 @@ extern void GoSaveMenuBarConfig(
                                 const char *cpuIcon, const char *gpuIcon,
                                 const char *aneIcon, const char *memIcon,
                                 const char *powerIcon);
-
-extern void GoSaveMenuBarAllProcesses(int on);
 
 // One row of the panel's process list, as GoMenuBarProcesses fills it.
 typedef struct {
