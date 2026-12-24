@@ -113,6 +113,8 @@ typedef struct {
     char mem_color[8];
     char label_color[8];
     char bar_order[64];
+    char panel_sections[160];
+    char panel_graphs[96];
     char cpu_icon[48];
     char gpu_icon[48];
     char ane_icon[48];
@@ -441,6 +443,8 @@ func applyMenuBarConfig() {
 	copyColorToCBuf(&ccfg.mem_color, mbCfg.MemColor)
 	copyColorToCBuf(&ccfg.label_color, mbCfg.LabelColor)
 	copyToCChars(ccfg.bar_order[:], normalizeMenuBarOrder(mbCfg.BarOrder))
+	copyToCChars(ccfg.panel_sections[:], mbCfg.PanelSections)
+	copyToCChars(ccfg.panel_graphs[:], mbCfg.PanelGraphs)
 	copyToCChars(ccfg.cpu_icon[:], mbCfg.CPUIcon)
 	copyToCChars(ccfg.gpu_icon[:], mbCfg.GPUIcon)
 	copyToCChars(ccfg.ane_icon[:], mbCfg.ANEIcon)
@@ -530,6 +534,23 @@ func GoSaveMenuBarConfig(sparklineWidth, sparklineHeight, showCPU, showGPU, show
 		m.PowerIcon = C.GoString(powerIcon)
 	}
 
+	saveConfig()
+}
+
+// GoSaveMenuBarPanelLayout is called from ObjC when a section or a graph of
+// the panel has been dragged to a new place.
+//
+//export GoSaveMenuBarPanelLayout
+func GoSaveMenuBarPanelLayout(sections, graphs *C.char) {
+	if currentConfig.MenuBar == nil {
+		currentConfig.MenuBar = &MenuBarConfig{}
+	}
+	if sections != nil {
+		currentConfig.MenuBar.PanelSections = C.GoString(sections)
+	}
+	if graphs != nil {
+		currentConfig.MenuBar.PanelGraphs = C.GoString(graphs)
+	}
 	saveConfig()
 }
 

@@ -121,6 +121,8 @@ typedef struct {
   char mem_color[8];
   char label_color[8];
   char bar_order[64];
+  char panel_sections[160];
+  char panel_graphs[96];
   char cpu_icon[48];
   char gpu_icon[48];
   char ane_icon[48];
@@ -144,6 +146,8 @@ extern void GoSaveMenuBarConfig(
                                 const char *cpuIcon, const char *gpuIcon,
                                 const char *aneIcon, const char *memIcon,
                                 const char *powerIcon);
+
+extern void GoSaveMenuBarPanelLayout(const char *sections, const char *graphs);
 
 // One row of the panel's process list, as GoMenuBarProcesses fills it.
 typedef struct {
@@ -280,6 +284,8 @@ static void persistConfig(void);
 static void refreshAllMenuColors(void);
 static void layoutPanel(void);
 static void closePanel(void);
+static void resetPanelLayout(void);
+static void syncArrangeMode(void);
 static NSString *historyHeaderTitle(void);
 static NSString *panelFansLabel(void);
 static NSString *panelDisplayOtherLabel(void);
@@ -1675,6 +1681,7 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
   [self syncUI];
   refreshAllMenuColors();
   persistConfig();
+  resetPanelLayout();
 }
 
 - (void)showWindow:(id)sender {
@@ -3620,8 +3627,18 @@ static void persistConfig(void) {
 
 // Columns -> sections -> rows, the first row of a section being its header.
 static NSPanel *g_panel = nil;
-static NSArray<NSArray<NSArray<MactopRow *> *> *> *g_panelColumns = nil;
+// The columns and the order of the graphs are the user's to change, see
+// "Rearranging the panel"; the defaults are what the config falls back to.
+static NSMutableArray<NSMutableArray<NSArray<MactopRow *> *> *> *g_panelColumns =
+    nil;
+static NSDictionary<NSString *, NSArray<MactopRow *> *> *g_panelSections = nil;
+static NSArray<NSArray<NSString *> *> *g_panelDefaultSections = nil;
 static NSArray<MactopRow *> *g_panelSparks = nil;
+static NSDictionary<NSString *, MactopRow *> *g_panelGraphs = nil;
+static NSArray<NSString *> *g_panelDefaultGraphs = nil;
+static NSMutableArray<NSString *> *g_panelGraphOrder = nil;
+// The CPU cluster graphs move as one, under this name.
+static NSString *const kPanelCpuGraph = @"cpu";
 static NSUInteger panelCpuSparkCount(void) {
   NSUInteger count = 0;
   for (MactopRow *item in g_panelCpuSparks) {
@@ -4126,6 +4143,10 @@ static NSTimeInterval g_panelClosedAt = 0;
 - (void)cancelOperation:(id)sender {
   closePanel();
 }
+- (void)flagsChanged:(NSEvent *)event {
+  syncArrangeMode();
+  [super flagsChanged:event];
+}
 - (BOOL)performKeyEquivalent:(NSEvent *)event {
   NSEventModifierFlags flags =
       event.modifierFlags & NSEventModifierFlagDeviceIndependentFlagsMask;
@@ -4159,6 +4180,445 @@ static NSInteger panelSectionRows(NSArray<MactopRow *> *section) {
       rows++;
   }
   return rows > 0 ? rows + 1 : 0;
+}
+
+// ---- Rearranging the panel ----
+// While Command is held the sections of the columns and the graphs can be
+// dragged to another place. Each is a block: what it is, and where the last
+// layout put it.
+@interface MactopBlock : NSObject
+@property(copy, nonatomic) NSString *name;
+@property(assign, nonatomic) BOOL graph;
+@property(assign, nonatomic) NSRect rect;
+// Sections: the column. Graphs: the place in the row.
+@property(assign, nonatomic) NSInteger column;
+@property(assign, nonatomic) NSInteger row;
+// A graph that takes the whole row.
+@property(assign, nonatomic) BOOL wide;
+@end
+@implementation MactopBlock
+@end
+
+static NSMutableArray<MactopBlock *> *g_panelBlocks = nil;
+static CGFloat g_panelColumnsTop = 0;
+
+static void panelAddBlock(NSString *name, BOOL graph, NSRect rect,
+                          NSInteger column, NSInteger row, BOOL wide) {
+  if (!name)
+    return;
+  MactopBlock *block = [[MactopBlock alloc] init];
+  block.name = name;
+  block.graph = graph;
+  block.rect = rect;
+  block.column = column;
+  block.row = row;
+  block.wide = wide;
+  [g_panelBlocks addObject:block];
+}
+
+static NSString *panelSectionName(NSArray<MactopRow *> *section) {
+  for (NSString *name in g_panelSections) {
+    if (g_panelSections[name] == section)
+      return name;
+  }
+  return nil;
+}
+
+// The graphs as rows: two to a row, the CPU clusters in a row of their own.
+// A row is never left half empty for them: named after a graph that opens a
+// row, they wait for the one that closes it. A graph left alone at the end
+// takes its whole row.
+static NSArray<NSArray<NSString *> *> *panelGraphRows(void) {
+  NSMutableArray<NSArray<NSString *> *> *rows = [NSMutableArray array];
+  NSString *open = nil;
+  BOOL cpuWaits = NO;
+  for (NSString *name in g_panelGraphOrder) {
+    if ([name isEqualToString:kPanelCpuGraph]) {
+      if (panelCpuSparkCount() == 0)
+        continue;
+      if (open)
+        cpuWaits = YES;
+      else
+        [rows addObject:@[ name ]];
+    } else if (open) {
+      [rows addObject:@[ open, name ]];
+      open = nil;
+      if (cpuWaits)
+        [rows addObject:@[ kPanelCpuGraph ]];
+      cpuWaits = NO;
+    } else {
+      open = name;
+    }
+  }
+  if (open)
+    [rows addObject:@[ open ]];
+  if (cpuWaits)
+    [rows addObject:@[ kPanelCpuGraph ]];
+  return rows;
+}
+
+// Puts the sections and the graphs in the order the config names. Whatever
+// it does not name - a section added since it was written - keeps its
+// default column, after the ones named.
+static void applyPanelLayout(void) {
+  NSMutableArray *columns = [NSMutableArray array];
+  NSMutableSet<NSString *> *seen = [NSMutableSet set];
+  NSCharacterSet *space = [NSCharacterSet whitespaceCharacterSet];
+  NSString *saved = [NSString stringWithUTF8String:g_config.panel_sections];
+  NSArray<NSString *> *savedColumns =
+      saved.length > 0 ? [saved componentsSeparatedByString:@";"] : @[];
+  for (NSUInteger c = 0; c < g_panelDefaultSections.count; c++) {
+    NSMutableArray *column = [NSMutableArray array];
+    if (c < savedColumns.count) {
+      for (NSString *raw in [savedColumns[c] componentsSeparatedByString:@","]) {
+        NSString *name = [raw stringByTrimmingCharactersInSet:space];
+        if (!g_panelSections[name] || [seen containsObject:name])
+          continue;
+        [seen addObject:name];
+        [column addObject:g_panelSections[name]];
+      }
+    }
+    [columns addObject:column];
+  }
+  for (NSUInteger c = 0; c < g_panelDefaultSections.count; c++) {
+    for (NSString *name in g_panelDefaultSections[c]) {
+      if (![seen containsObject:name])
+        [columns[c] addObject:g_panelSections[name]];
+    }
+  }
+  g_panelColumns = columns;
+
+  NSMutableArray<NSString *> *order = [NSMutableArray array];
+  saved = [NSString stringWithUTF8String:g_config.panel_graphs];
+  for (NSString *raw in
+       saved.length > 0 ? [saved componentsSeparatedByString:@","] : @[]) {
+    NSString *name = [raw stringByTrimmingCharactersInSet:space];
+    if ([g_panelDefaultGraphs containsObject:name] &&
+        ![order containsObject:name])
+      [order addObject:name];
+  }
+  for (NSString *name in g_panelDefaultGraphs) {
+    if (![order containsObject:name])
+      [order addObject:name];
+  }
+  g_panelGraphOrder = order;
+}
+
+static void savePanelLayout(void) {
+  NSMutableArray<NSString *> *columns = [NSMutableArray array];
+  for (NSArray<NSArray<MactopRow *> *> *column in g_panelColumns) {
+    NSMutableArray<NSString *> *names = [NSMutableArray array];
+    for (NSArray<MactopRow *> *section in column) {
+      NSString *name = panelSectionName(section);
+      if (name)
+        [names addObject:name];
+    }
+    [columns addObject:[names componentsJoinedByString:@","]];
+  }
+  NSString *sections = [columns componentsJoinedByString:@";"];
+  NSString *graphs = [g_panelGraphOrder componentsJoinedByString:@","];
+  strlcpy(g_config.panel_sections, sections.UTF8String,
+          sizeof(g_config.panel_sections));
+  strlcpy(g_config.panel_graphs, graphs.UTF8String,
+          sizeof(g_config.panel_graphs));
+  dispatch_async(
+      dispatch_get_global_queue(DISPATCH_QUEUE_PRIORITY_DEFAULT, 0), ^{
+        GoSaveMenuBarPanelLayout(sections.UTF8String, graphs.UTF8String);
+      });
+}
+
+static void resetPanelLayout(void) {
+  g_config.panel_sections[0] = '\0';
+  g_config.panel_graphs[0] = '\0';
+  if (!g_panelSections)
+    return;
+  applyPanelLayout();
+  layoutPanel();
+  savePanelLayout();
+}
+
+// Lies over the whole panel and is shown while Command is held. It outlines
+// every block, and takes the mouse over them: a block dragged follows the
+// pointer as a picture of itself, a bar marks where it would land, and on
+// release it moves there.
+@interface MactopArrangeView : NSView
+@property(assign, nonatomic) BOOL active;
+@end
+@implementation MactopArrangeView {
+  NSString *_dragName;
+  BOOL _dragGraph;
+  NSPoint _grab;
+  NSPoint _point;
+  NSImage *_ghost;
+  NSSize _ghostSize;
+  BOOL _hasTarget;
+  NSRect _targetBar;
+  // Sections: the column and the section to go before, nil for the end.
+  // Graphs: the graph to go before or after.
+  NSInteger _targetColumn;
+  NSString *_targetAnchor;
+  BOOL _targetAfter;
+}
+- (void)setActive:(BOOL)active {
+  _active = active;
+  if (!active)
+    [self cancelDrag];
+  self.hidden = !active;
+  self.needsDisplay = YES;
+}
+- (void)cancelDrag {
+  _dragName = nil;
+  _ghost = nil;
+  _hasTarget = NO;
+  _targetAnchor = nil;
+  self.needsDisplay = YES;
+}
+- (MactopBlock *)blockAt:(NSPoint)point {
+  for (MactopBlock *block in g_panelBlocks) {
+    if (NSPointInRect(point, block.rect))
+      return block;
+  }
+  return nil;
+}
+- (MactopBlock *)draggedBlock {
+  for (MactopBlock *block in g_panelBlocks) {
+    if (_dragName && block.graph == _dragGraph &&
+        [block.name isEqualToString:_dragName])
+      return block;
+  }
+  return nil;
+}
+// Everything but the blocks stays clickable: the tabs, the actions.
+- (NSView *)hitTest:(NSPoint)point {
+  if (!self.active || self.hidden)
+    return nil;
+  NSPoint p = [self convertPoint:point fromView:self.superview];
+  return (_dragName || [self blockAt:p]) ? self : nil;
+}
+- (BOOL)acceptsFirstMouse:(NSEvent *)event {
+  return YES;
+}
+- (void)mouseDown:(NSEvent *)event {
+  NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
+  MactopBlock *block = [self blockAt:p];
+  if (!block)
+    return;
+  _dragName = block.name;
+  _dragGraph = block.graph;
+  _grab = NSMakePoint(p.x - block.rect.origin.x, p.y - block.rect.origin.y);
+  _point = p;
+  _ghostSize = block.rect.size;
+  // A picture of the block as it is now, without the outlines over it.
+  NSView *content = self.superview;
+  self.hidden = YES;
+  NSBitmapImageRep *rep =
+      [content bitmapImageRepForCachingDisplayInRect:block.rect];
+  if (rep) {
+    [content cacheDisplayInRect:block.rect toBitmapImageRep:rep];
+    _ghost = [[NSImage alloc] initWithSize:block.rect.size];
+    [_ghost addRepresentation:rep];
+  }
+  self.hidden = NO;
+  [self updateTarget];
+  self.needsDisplay = YES;
+}
+- (void)mouseDragged:(NSEvent *)event {
+  if (!_dragName)
+    return;
+  _point = [self convertPoint:event.locationInWindow fromView:nil];
+  [self updateTarget];
+  self.needsDisplay = YES;
+}
+- (void)mouseUp:(NSEvent *)event {
+  if (!_dragName)
+    return;
+  _point = [self convertPoint:event.locationInWindow fromView:nil];
+  [self updateTarget];
+  BOOL moved = _hasTarget && [self applyTarget];
+  [self cancelDrag];
+  if (moved) {
+    layoutPanel();
+    savePanelLayout();
+  }
+}
+- (void)updateTarget {
+  _hasTarget = NO;
+  _targetAnchor = nil;
+  if (!_dragName)
+    return;
+  const CGFloat bar = 3;
+  if (!_dragGraph) {
+    CGFloat colW = panelColumnWidth();
+    NSInteger columns = (NSInteger)g_panelColumns.count;
+    NSInteger c = (NSInteger)floor((_point.x - kPanelPad + kPanelColGap / 2.0) /
+                                   (colW + kPanelColGap));
+    c = MAX((NSInteger)0, MIN(columns - 1, c));
+    MactopBlock *before = nil, *last = nil;
+    for (MactopBlock *block in g_panelBlocks) {
+      if (block.graph || block.column != c ||
+          [block.name isEqualToString:_dragName])
+        continue;
+      if (_point.y > NSMidY(block.rect)) {
+        before = block;
+        break;
+      }
+      last = block;
+    }
+    CGFloat y = g_panelColumnsTop;
+    if (before)
+      y = NSMaxY(before.rect) + (last ? kPanelSectionGap / 2.0 : 0);
+    else if (last)
+      y = NSMinY(last.rect) - kPanelSectionGap / 2.0;
+    _targetColumn = c;
+    _targetAnchor = before.name;
+    _targetBar = NSMakeRect(kPanelPad + c * (colW + kPanelColGap) +
+                                kPanelRowInset,
+                            y - bar / 2.0, colW - 2 * kPanelRowInset, bar);
+    _hasTarget = YES;
+    return;
+  }
+  MactopBlock *target = nil;
+  CGFloat nearest = CGFLOAT_MAX;
+  for (MactopBlock *block in g_panelBlocks) {
+    if (!block.graph)
+      continue;
+    CGFloat dx = MAX(MAX(NSMinX(block.rect) - _point.x, (CGFloat)0),
+                     _point.x - NSMaxX(block.rect));
+    CGFloat dy = MAX(MAX(NSMinY(block.rect) - _point.y, (CGFloat)0),
+                     _point.y - NSMaxY(block.rect));
+    CGFloat distance = dx * dx + dy * dy;
+    if (distance < nearest) {
+      nearest = distance;
+      target = block;
+    }
+  }
+  // Over its own place a graph has nowhere to go.
+  if (!target || [target.name isEqualToString:_dragName])
+    return;
+  if ([_dragName isEqualToString:kPanelCpuGraph] || target.wide) {
+    // A whole row moves, or one is the target: above it or below it.
+    BOOL after = _point.y < NSMidY(target.rect);
+    MactopBlock *anchor = nil;
+    for (MactopBlock *block in g_panelBlocks) {
+      if (!block.graph || block.row != target.row ||
+          [block.name isEqualToString:_dragName])
+        continue;
+      if (!anchor || after)
+        anchor = block;
+    }
+    if (!anchor)
+      return;
+    _targetAnchor = anchor.name;
+    _targetAfter = after;
+    _targetBar = NSMakeRect(
+        kPanelPad + kPanelRowInset,
+        (after ? NSMinY(target.rect) : NSMaxY(target.rect)) - bar / 2.0,
+        panelContentWidth() - 2 * kPanelRowInset, bar);
+  } else {
+    BOOL after = _point.x > NSMidX(target.rect);
+    _targetAnchor = target.name;
+    _targetAfter = after;
+    _targetBar = NSMakeRect(
+        (after ? NSMaxX(target.rect) + kPanelColGap / 2.0
+               : NSMinX(target.rect) - kPanelColGap / 2.0) -
+            bar / 2.0,
+        NSMinY(target.rect) + kPanelSparkPadY, bar,
+        target.rect.size.height - 2 * kPanelSparkPadY);
+  }
+  _hasTarget = YES;
+}
+- (BOOL)applyTarget {
+  if (!_dragGraph) {
+    NSArray<MactopRow *> *section = g_panelSections[_dragName];
+    if (!section || _targetColumn < 0 ||
+        _targetColumn >= (NSInteger)g_panelColumns.count)
+      return NO;
+    for (NSMutableArray *column in g_panelColumns)
+      [column removeObjectIdenticalTo:section];
+    NSMutableArray *column = g_panelColumns[(NSUInteger)_targetColumn];
+    NSUInteger index = column.count;
+    if (_targetAnchor) {
+      NSUInteger found =
+          [column indexOfObjectIdenticalTo:g_panelSections[_targetAnchor]];
+      if (found != NSNotFound)
+        index = found;
+    }
+    [column insertObject:section atIndex:index];
+    return YES;
+  }
+  if (!_targetAnchor || [_targetAnchor isEqualToString:_dragName])
+    return NO;
+  [g_panelGraphOrder removeObject:_dragName];
+  NSUInteger index = [g_panelGraphOrder indexOfObject:_targetAnchor];
+  if (index == NSNotFound)
+    index = g_panelGraphOrder.count;
+  else if (_targetAfter)
+    index++;
+  [g_panelGraphOrder insertObject:_dragName atIndex:index];
+  // Keep the order as the rows show it, so that what is saved reads the
+  // way the panel looks.
+  if (panelCpuSparkCount() > 0) {
+    NSMutableArray<NSString *> *shown = [NSMutableArray array];
+    for (NSArray<NSString *> *row in panelGraphRows())
+      [shown addObjectsFromArray:row];
+    g_panelGraphOrder = shown;
+  }
+  return YES;
+}
+- (void)drawRect:(NSRect)dirtyRect {
+  if (!self.active)
+    return;
+  NSColor *accent = [NSColor controlAccentColor];
+  MactopBlock *dragged = [self draggedBlock];
+  for (MactopBlock *block in g_panelBlocks) {
+    BOOL home = block == dragged;
+    NSBezierPath *outline =
+        [NSBezierPath bezierPathWithRoundedRect:NSInsetRect(block.rect, 1.5, 1.5)
+                                        xRadius:6
+                                        yRadius:6];
+    [[accent colorWithAlphaComponent:home ? 0.04 : 0.08] setFill];
+    [outline fill];
+    [outline setLineWidth:1];
+    if (home) {
+      CGFloat dash[2] = {4, 3};
+      [outline setLineDash:dash count:2 phase:0];
+    }
+    [[accent colorWithAlphaComponent:home ? 0.4 : 0.6] setStroke];
+    [outline stroke];
+  }
+  if (!_dragName)
+    return;
+  if (_hasTarget) {
+    [accent setFill];
+    [[NSBezierPath bezierPathWithRoundedRect:_targetBar xRadius:1.5 yRadius:1.5]
+        fill];
+  }
+  NSRect ghost = NSMakeRect(_point.x - _grab.x, _point.y - _grab.y,
+                            _ghostSize.width, _ghostSize.height);
+  NSBezierPath *card = [NSBezierPath bezierPathWithRoundedRect:ghost
+                                                       xRadius:6
+                                                       yRadius:6];
+  [[[NSColor windowBackgroundColor] colorWithAlphaComponent:0.9] setFill];
+  [card fill];
+  [_ghost drawInRect:ghost
+            fromRect:NSZeroRect
+           operation:NSCompositingOperationSourceOver
+            fraction:0.9];
+  [card setLineWidth:1.5];
+  [accent setStroke];
+  [card stroke];
+}
+@end
+
+static MactopArrangeView *g_arrangeView = nil;
+
+static void syncArrangeMode(void) {
+  if (!g_arrangeView)
+    return;
+  BOOL want = g_panel.visible &&
+              ([NSEvent modifierFlags] & NSEventModifierFlagCommand) != 0;
+  if (want != g_arrangeView.active)
+    g_arrangeView.active = want;
 }
 
 static void positionPanel(void) {
@@ -4197,8 +4657,8 @@ static void layoutPanel(void) {
   }
 
   NSUInteger cpuSparks = panelCpuSparkCount();
-  NSInteger cpuSparkRows = cpuSparks > 0 ? 1 : 0;
-  NSInteger sparkRows = cpuSparkRows + ((NSInteger)g_panelSparks.count + 1) / 2;
+  NSArray<NSArray<NSString *> *> *graphRows = panelGraphRows();
+  NSInteger sparkRows = (NSInteger)graphRows.count;
   CGFloat fixedH = kPanelPad + kPanelHeaderH + 9 + columnsH + kPanelSectionGap +
                    kPanelRowH + 9 + kPanelActionH + kPanelPad;
   NSScreen *screen =
@@ -4242,6 +4702,8 @@ static void layoutPanel(void) {
   y -= 4;
 
   CGFloat top = y;
+  g_panelColumnsTop = top;
+  g_panelBlocks = [NSMutableArray array];
   NSUInteger columnIndex = 0;
   for (NSArray<NSArray<MactopRow *> *> *column in g_panelColumns) {
     CGFloat x = kPanelPad + columnIndex * (colW + kPanelColGap);
@@ -4250,6 +4712,7 @@ static void layoutPanel(void) {
       BOOL shown = panelSectionRows(section) > 0;
       if (shown && cy != top)
         cy -= kPanelSectionGap;
+      CGFloat sectionTop = cy;
       for (MactopRow *item in section) {
         NSView *row = item.view;
         row.hidden = !shown || item.hidden;
@@ -4259,6 +4722,10 @@ static void layoutPanel(void) {
         [(id)row setRowWidth:colW];
         [row setFrameOrigin:NSMakePoint(x, cy)];
       }
+      if (shown)
+        panelAddBlock(panelSectionName(section), NO,
+                      NSMakeRect(x, cy, colW, sectionTop - cy),
+                      (NSInteger)columnIndex, 0, NO);
     }
     columnIndex++;
   }
@@ -4289,31 +4756,48 @@ static void layoutPanel(void) {
       floor((contentW - 2 * kPanelRowInset -
              kPanelColGap * ((CGFloat)MAX((NSUInteger)1, cpuSparks) - 1)) /
             (CGFloat)MAX((NSUInteger)1, cpuSparks));
-  NSUInteger cpuIndex = 0;
-  for (MactopRow *item in g_panelCpuSparks) {
-    MactopChartView *spark = (MactopChartView *)item.view;
-    spark.hidden = item.hidden || processTab;
-    if (item.hidden)
-      continue;
-    [spark setCellWidth:cpuSparkW];
-    [spark setFrameOrigin:NSMakePoint(kPanelPad + kPanelRowInset +
-                                          cpuIndex * (cpuSparkW + kPanelColGap),
-                                      y - sparkH)];
-    cpuIndex++;
-  }
   CGFloat fullSparkW = contentW - 2 * kPanelRowInset;
-  for (NSUInteger i = 0; i < g_panelSparks.count; i++) {
-    MactopChartView *spark = (MactopChartView *)g_panelSparks[i].view;
-    spark.hidden = processTab;
-    BOOL lastOdd =
-        (i == g_panelSparks.count - 1) && (g_panelSparks.count % 2 == 1);
-    [spark setCellWidth:lastOdd ? fullSparkW : sparkW];
-    [spark setFrameOrigin:NSMakePoint(
-                              kPanelPad + kPanelRowInset +
-                                  (lastOdd ? 0 : (i % 2) * (sparkW + kPanelColGap)),
-                              y - (cpuSparkRows + i / 2 + 1) * sparkH)];
+  CGFloat sparkLeft = kPanelPad + kPanelRowInset;
+  for (MactopRow *item in g_panelCpuSparks)
+    item.view.hidden = item.hidden || processTab;
+  for (NSUInteger r = 0; r < graphRows.count; r++) {
+    NSArray<NSString *> *row = graphRows[r];
+    CGFloat rowY = y - (CGFloat)(r + 1) * sparkH;
+    if ([row.firstObject isEqualToString:kPanelCpuGraph]) {
+      NSUInteger cpuIndex = 0;
+      for (MactopRow *item in g_panelCpuSparks) {
+        if (item.hidden)
+          continue;
+        MactopChartView *spark = (MactopChartView *)item.view;
+        [spark setCellWidth:cpuSparkW];
+        [spark setFrameOrigin:NSMakePoint(sparkLeft + cpuIndex * (cpuSparkW +
+                                                                  kPanelColGap),
+                                          rowY)];
+        cpuIndex++;
+      }
+      if (!processTab)
+        panelAddBlock(kPanelCpuGraph, YES,
+                      NSMakeRect(sparkLeft, rowY, fullSparkW, sparkH), 0,
+                      (NSInteger)r, YES);
+      continue;
+    }
+    // A graph alone in its row, the last of an odd number, takes all of it.
+    BOOL alone = row.count == 1;
+    for (NSUInteger i = 0; i < row.count; i++) {
+      MactopChartView *spark = (MactopChartView *)g_panelGraphs[row[i]].view;
+      spark.hidden = processTab;
+      CGFloat cellW = alone ? fullSparkW : sparkW;
+      CGFloat cellX = sparkLeft + i * (sparkW + kPanelColGap);
+      [spark setCellWidth:cellW];
+      [spark setFrameOrigin:NSMakePoint(cellX, rowY)];
+      if (!processTab)
+        panelAddBlock(row[i], YES, NSMakeRect(cellX, rowY, cellW, sparkH),
+                      (NSInteger)i, (NSInteger)r, alone);
+    }
   }
   y -= sparkRows * sparkH;
+  g_arrangeView.frame = NSMakeRect(0, 0, totalW, totalH);
+  g_arrangeView.needsDisplay = YES;
 
   y -= 4;
   g_panelSepBottom.frame =
@@ -4361,6 +4845,7 @@ static void closePanel(void) {
   if (!g_panel || !g_panel.visible)
     return;
   [g_panel orderOut:nil];
+  syncArrangeMode();
   [g_panelFrameTimer invalidate];
   g_panelFrameTimer = nil;
   syncProcessTimer();
@@ -4386,6 +4871,9 @@ static void showPanel(void) {
                                repeats:YES
                                  block:^(NSTimer *timer) {
                                    invalidateCharts();
+                                   // Command may go down or up while the
+                                   // pointer is elsewhere.
+                                   syncArrangeMode();
                                  }];
     g_panelFrameTimer.tolerance = kPanelFrameInterval / 4;
     [[NSRunLoop mainRunLoop] addTimer:g_panelFrameTimer
@@ -4692,7 +5180,7 @@ static void buildMenu(void) {
                       kChartCelsiusRPM, nil);
         });
 
-    g_panelColumns = @[
+    NSArray<NSArray<NSArray<MactopRow *> *> *> *defaultColumns = @[
       // What works and how hard: the processor, the graphics, the memory
       // and what of it went to disk.
       @[
@@ -4763,6 +5251,27 @@ static void buildMenu(void) {
       g_delegate.cpuESparkItem, g_delegate.cpuPSparkItem,
       g_delegate.cpuSSparkItem
     ];
+    // The names the config knows the sections and the graphs by, in the
+    // order of the lists above.
+    g_panelDefaultSections = @[
+      @[ @"cpu", @"gpu", @"memory", @"swap" ],
+      @[ @"thermal", @"disk", @"network", @"load" ], @[ @"power", @"fans" ]
+    ];
+    NSMutableDictionary *sectionsByName = [NSMutableDictionary dictionary];
+    for (NSUInteger c = 0; c < g_panelDefaultSections.count; c++) {
+      for (NSUInteger i = 0; i < g_panelDefaultSections[c].count; i++)
+        sectionsByName[g_panelDefaultSections[c][i]] = defaultColumns[c][i];
+    }
+    g_panelSections = sectionsByName;
+    NSArray<NSString *> *graphNames = @[
+      @"gpu", @"ane", @"memory", @"thermal", @"disk", @"network", @"power",
+      @"load"
+    ];
+    g_panelGraphs = [NSDictionary dictionaryWithObjects:g_panelSparks
+                                                forKeys:graphNames];
+    g_panelDefaultGraphs =
+        [@[ kPanelCpuGraph ] arrayByAddingObjectsFromArray:graphNames];
+    applyPanelLayout();
 
     MactopPanel *panel = [[MactopPanel alloc]
         initWithContentRect:NSMakeRect(0, 0, 800, 600)
@@ -4841,6 +5350,10 @@ static void buildMenu(void) {
       [g_panelActions addObject:action];
       [background addSubview:action];
     }
+
+    g_arrangeView = [[MactopArrangeView alloc] initWithFrame:NSZeroRect];
+    g_arrangeView.hidden = YES;
+    [background addSubview:g_arrangeView];
 
     g_panel = panel;
     [[NSNotificationCenter defaultCenter]
