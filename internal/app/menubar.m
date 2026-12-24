@@ -31,6 +31,11 @@ typedef struct {
   uint64_t mem_total_bytes;
   uint64_t swap_used_bytes;
   uint64_t swap_total_bytes;
+  uint64_t mem_compressed_bytes;
+  uint64_t mem_uncompressed_bytes;
+  uint64_t swap_in_bytes;
+  uint64_t swap_out_bytes;
+  double load_avg[3];
   double total_watts;
   double package_watts;
   double cpu_watts;
@@ -219,6 +224,8 @@ typedef enum {
   SeriesPowerLED,
   SeriesCPUTemp,
   SeriesFanRPM,
+  SeriesLoad,
+  SeriesSwapUsed,
   SeriesCount
 } history_series_t;
 static const int kNoSeries = -1;
@@ -228,6 +235,8 @@ static double g_historyTime[HISTORY_CAPACITY];
 static double g_history[SeriesCount][HISTORY_CAPACITY];
 static int g_historyNext = 0;
 static int g_historyCount = 0;
+
+static const double kGigabyte = 1024.0 * 1024.0 * 1024.0;
 
 static double historyNow(void) {
   return [NSProcessInfo processInfo].systemUptime;
@@ -797,7 +806,11 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong, nonatomic) MactopRow *gpuEffectiveItem;
 @property(strong, nonatomic) MactopRow *gpuTflopsItem;
 @property(strong, nonatomic) MactopRow *memUsageItem;
-@property(strong, nonatomic) MactopRow *memSwapItem;
+@property(strong, nonatomic) MactopRow *memCompressedItem;
+@property(strong, nonatomic) MactopRow *swapUsedItem;
+@property(strong, nonatomic) MactopRow *swapInItem;
+@property(strong, nonatomic) MactopRow *swapOutItem;
+@property(strong, nonatomic) MactopRow *cpuLoadItem;
 @property(strong, nonatomic) MactopRow *memPressureItem;
 @property(strong, nonatomic) MactopRow *dramBwItem;
 @property(strong, nonatomic) MactopRow *netItem;
@@ -833,6 +846,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong, nonatomic) MactopRow *diskSparkItem;
 @property(strong, nonatomic) MactopRow *netSparkItem;
 @property(strong, nonatomic) MactopRow *powerSparkItem;
+@property(strong, nonatomic) MactopRow *loadSparkItem;
 @property(strong, nonatomic) MactopRow *fanHeaderItem;
 @property(strong, nonatomic) MactopRow *fan0Item;
 @property(strong, nonatomic) MactopRow *fan1Item;
@@ -2638,9 +2652,11 @@ typedef enum {
   ChartUnitWatts,
   ChartUnitFrequency,
   ChartUnitBandwidth,
-  ChartUnitRPM
+  ChartUnitRPM,
+  ChartUnitLoad,
+  ChartUnitGigabytes
 } chart_unit_t;
-enum { ChartUnitCount = ChartUnitRPM + 1 };
+enum { ChartUnitCount = ChartUnitGigabytes + 1 };
 typedef struct {
   double min;
   double max;
@@ -2669,6 +2685,10 @@ static const chart_scale_t kChartPercentBandwidth = {
     0, 100, 0, ChartUnitPercent, 0, 0, 1, ChartUnitBandwidth, NO};
 static const chart_scale_t kChartPercentWatts = {
     0, 100, 0, ChartUnitPercent, 0, 0, 1, ChartUnitWatts, NO};
+// The load average and the swap in use, each against an automatic scale of
+// its own: neither has a ceiling.
+static const chart_scale_t kChartLoadSwap = {
+    0, 0, 2, ChartUnitLoad, 0, 0, 1, ChartUnitGigabytes, NO};
 
 static double g_clusterMaxMHz[ClusterCount] = {0, 0, 0};
 static double g_gpuFreqMaxMHz = 0;
@@ -2705,6 +2725,13 @@ static NSString *chartAxisLabel(double value, chart_unit_t unit) {
                          value];
   case ChartUnitRPM:
     return [NSString stringWithFormat:@"%.0f RPM", value];
+  case ChartUnitLoad:
+    return [NSString
+        stringWithFormat:(value > 0 && value < 10) ? @"%.1f" : @"%.0f", value];
+  case ChartUnitGigabytes:
+    return [NSString
+        stringWithFormat:(value > 0 && value < 10) ? @"%.1f GB" : @"%.0f GB",
+                         value];
   }
   return @"";
 }
@@ -2726,6 +2753,10 @@ static NSString *chartWidestLabel(chart_unit_t unit) {
     return @"999 GB/s";
   case ChartUnitRPM:
     return @"9999 RPM";
+  case ChartUnitLoad:
+    return @"999";
+  case ChartUnitGigabytes:
+    return @"999 GB";
   }
   return @"";
 }
@@ -2743,11 +2774,12 @@ static CGFloat chartAxisWidth(NSDictionary *attrs) {
   for (int unit = 0; unit < ChartUnitCount; unit++)
     width = MAX(width,
                 [chartWidestLabel(unit) sizeWithAttributes:attrs].width);
-  chart_unit_t pairs[4][2] = {{ChartUnitPercent, ChartUnitFrequency},
+  chart_unit_t pairs[5][2] = {{ChartUnitPercent, ChartUnitFrequency},
                               {ChartUnitPercent, ChartUnitBandwidth},
                               {ChartUnitPercent, ChartUnitWatts},
-                              {ChartUnitCelsius, ChartUnitRPM}};
-  for (int i = 0; i < 4; i++)
+                              {ChartUnitCelsius, ChartUnitRPM},
+                              {ChartUnitLoad, ChartUnitGigabytes}};
+  for (int i = 0; i < 5; i++)
     width = MAX(width,
                 chartAltColumnX(attrs, pairs[i][0]) +
                     [chartWidestLabel(pairs[i][1]) sizeWithAttributes:attrs]
@@ -4459,10 +4491,18 @@ static void buildMenu(void) {
 
     MactopRow *memHeader = makeHeaderItem(localize(@"Menu_MEMORY"));
     g_delegate.memUsageItem = makeMetricItem(localize(@"Menu_RAM"), dash);
-    g_delegate.memSwapItem = makeMetricItem(localize(@"Menu_Swap"), dash);
+    g_delegate.memCompressedItem =
+        makeMetricItem(localize(@"Menu_Compressed"), dash);
     g_delegate.memPressureItem =
         makeMetricItem(withColon(@"Info_MemoryPressure"), dash);
     g_delegate.dramBwItem = makeMetricItem(localize(@"Menu_DRAMBW"), dash);
+
+    MactopRow *swapHeader = makeHeaderItem(
+        settingsHeaderTitle(@"Menu_Swap").localizedUppercaseString);
+    g_delegate.swapUsedItem = makeMetricItem(localize(@"Menu_Used"), dash);
+    g_delegate.swapInItem = makeMetricItem(localize(@"Menu_SwapIn"), dash);
+    g_delegate.swapOutItem = makeMetricItem(localize(@"Menu_SwapOut"), dash);
+    g_delegate.cpuLoadItem = makeMetricItem(localize(@"Menu_Load"), dash);
 
     MactopRow *netHeader = makeHeaderItem(localize(@"Menu_NETWORK"));
     g_delegate.netItem = makeMetricItem(netDownLabel(), dash);
@@ -4631,6 +4671,16 @@ static void buildMenu(void) {
                       chartTitle(@"Menu_POWER"),
                       chartTitle(@"Menu_Total"), nil, kChartWatts, extras);
         });
+    g_delegate.loadSparkItem =
+        makeChartItem(^(MactopChartView *view, NSSize size) {
+          // How much work is queued and how much memory has gone to disk:
+          // the two that tell a machine asked for more than it has.
+          drawHistory(view, size, SeriesLoad, SeriesSwapUsed, graphCpuColor(),
+                      graphMemColor(),
+                      chartTitle(@"Menu_Load").localizedUppercaseString,
+                      chartTitle(@"Menu_Load"), chartTitle(@"Menu_Swap"),
+                      kChartLoadSwap, nil);
+        });
     g_delegate.thermalSparkItem =
         makeChartItem(^(MactopChartView *view, NSSize size) {
           drawHistory(view, size, SeriesCPUTemp, SeriesFanRPM,
@@ -4648,14 +4698,14 @@ static void buildMenu(void) {
         @[
           cpuHeader, g_delegate.cpuUsageItem,
           g_delegate.cpuEClusterItem, g_delegate.cpuPClusterItem,
-          g_delegate.cpuSClusterItem
+          g_delegate.cpuSClusterItem, g_delegate.cpuLoadItem
         ],
         @[
           gpuHeader, g_delegate.gpuUsageItem, g_delegate.gpuEffectiveItem,
           g_delegate.gpuTflopsItem
         ],
         @[
-          memHeader, g_delegate.memUsageItem, g_delegate.memSwapItem,
+          memHeader, g_delegate.memUsageItem, g_delegate.memCompressedItem,
           g_delegate.memPressureItem, g_delegate.dramBwItem
         ],
         @[
@@ -4674,6 +4724,10 @@ static void buildMenu(void) {
         @[
           diskHeader, g_delegate.diskItem, g_delegate.diskWriteItem,
           g_delegate.diskFreeItem
+        ],
+        @[
+          swapHeader, g_delegate.swapUsedItem, g_delegate.swapInItem,
+          g_delegate.swapOutItem
         ],
         @[
           netHeader, g_delegate.netItem, g_delegate.netOutItem,
@@ -4699,7 +4753,7 @@ static void buildMenu(void) {
       g_delegate.gpuSparkItem, g_delegate.aneSparkItem,
       g_delegate.memSparkItem, g_delegate.thermalSparkItem,
       g_delegate.diskSparkItem, g_delegate.netSparkItem,
-      g_delegate.powerSparkItem
+      g_delegate.powerSparkItem, g_delegate.loadSparkItem
     ];
     g_panelCpuSparks = @[
       g_delegate.cpuESparkItem, g_delegate.cpuPSparkItem,
@@ -5342,6 +5396,8 @@ static void updateFanOverlay(void) {
     sample[SeriesMem] = memPct;
     sample[SeriesMemPressure] = metrics.mem_pressure_level;
     sample[SeriesMemBW] = metrics.dram_bw_combined_gbs;
+    sample[SeriesLoad] = metrics.load_avg[0];
+    sample[SeriesSwapUsed] = (double)metrics.swap_used_bytes / kGigabyte;
     sample[SeriesNetIn] = metrics.net_in_bytes_per_sec;
     sample[SeriesNetOut] = metrics.net_out_bytes_per_sec;
     sample[SeriesDiskRead] = metrics.disk_read_kb_per_sec * 1024.0;
@@ -5483,14 +5539,54 @@ static void updateFanOverlay(void) {
                  value:[NSString stringWithFormat:@"%.1f / %.0f GB (%.1f%%)",
                                                   memUsedGB, memTotalGB,
                                                   memPct]];
-    double swapUsedGB =
-        (double)metrics.swap_used_bytes / (1024.0 * 1024.0 * 1024.0);
-    double swapTotalGB =
-        (double)metrics.swap_total_bytes / (1024.0 * 1024.0 * 1024.0);
-    v = (MactopMetricView *)self.memSwapItem.view;
-    [v setTwoToneLabel:localize(@"Menu_Swap")
-                 value:[NSString stringWithFormat:@"%.1f / %.1f GB", swapUsedGB,
-                                                  swapTotalGB]];
+    // What the compressor holds: its size before compression, then after.
+    v = (MactopMetricView *)self.memCompressedItem.view;
+    [v setTwoToneLabel:localize(@"Menu_Compressed")
+                 value:[NSString
+                           stringWithFormat:@"%.1f \u2192 %.1f GB",
+                                            (double)metrics
+                                                    .mem_uncompressed_bytes /
+                                                kGigabyte,
+                                            (double)metrics
+                                                    .mem_compressed_bytes /
+                                                kGigabyte]];
+    v = (MactopMetricView *)self.swapUsedItem.view;
+    [v setTwoToneLabel:localize(@"Menu_Used")
+                 value:[NSString
+                           stringWithFormat:@"%.1f / %.1f GB",
+                                            (double)metrics.swap_used_bytes /
+                                                kGigabyte,
+                                            (double)metrics.swap_total_bytes /
+                                                kGigabyte]];
+    // The kernel counts what went to and from swap since boot; the rows show
+    // the rate between this sample and the one before it.
+    static uint64_t swapInBefore = 0, swapOutBefore = 0;
+    static double swapTimeBefore = 0;
+    double swapNow = historyNow();
+    double swapSpan = swapNow - swapTimeBefore;
+    double swapInRate = 0, swapOutRate = 0;
+    if (swapTimeBefore > 0 && swapSpan > 0) {
+      if (metrics.swap_in_bytes >= swapInBefore)
+        swapInRate = (double)(metrics.swap_in_bytes - swapInBefore) / swapSpan;
+      if (metrics.swap_out_bytes >= swapOutBefore)
+        swapOutRate =
+            (double)(metrics.swap_out_bytes - swapOutBefore) / swapSpan;
+    }
+    swapInBefore = metrics.swap_in_bytes;
+    swapOutBefore = metrics.swap_out_bytes;
+    swapTimeBefore = swapNow;
+    v = (MactopMetricView *)self.swapInItem.view;
+    [v setTwoToneLabel:localize(@"Menu_SwapIn")
+                 value:formatThroughput(swapInRate)];
+    v = (MactopMetricView *)self.swapOutItem.view;
+    [v setTwoToneLabel:localize(@"Menu_SwapOut")
+                 value:formatThroughput(swapOutRate)];
+    v = (MactopMetricView *)self.cpuLoadItem.view;
+    [v setTwoToneLabel:localize(@"Menu_Load")
+                 value:[NSString stringWithFormat:@"%.2f  %.2f  %.2f",
+                                                  metrics.load_avg[0],
+                                                  metrics.load_avg[1],
+                                                  metrics.load_avg[2]]];
     // The state is the kernel's word; the percentage is how much of memory is
     // not free for the taking, which is what Activity Monitor's graph follows.
     NSString *pressureState =

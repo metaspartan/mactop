@@ -896,6 +896,13 @@ type NativeMemoryMetrics struct {
 	SwapTotal  uint64
 	SwapUsed   uint64
 	Compressed uint64
+	// Uncompressed is what the pages held by the compressor took before they
+	// were compressed; Compressed is what they take now.
+	Uncompressed uint64
+	// SwapIns and SwapOuts are bytes moved from and to the swap files since
+	// boot.
+	SwapIns  uint64
+	SwapOuts uint64
 	// PressureLevel is kern.memorystatus_vm_pressure_level (1/2/4).
 	PressureLevel int
 }
@@ -978,33 +985,39 @@ func GetNativeMemoryMetrics() (NativeMemoryMetrics, error) {
 	available := totalMemory - used
 	pressureLevel := getNativeMemoryPressureLevel()
 
-	// Swap
+	metrics := NativeMemoryMetrics{
+		Total:         totalMemory,
+		Used:          used,
+		Available:     available,
+		Compressed:    compressed,
+		Uncompressed:  uint64(vmStat.total_uncompressed_pages_in_compressor) * pageSize,
+		SwapIns:       uint64(vmStat.swapins) * pageSize,
+		SwapOuts:      uint64(vmStat.swapouts) * pageSize,
+		PressureLevel: pressureLevel,
+	}
+
+	// Swap might be disabled or the call may fail: its sizes then stay 0.
 	var xsw C.struct_xsw_usage
 	size := C.size_t(C.sizeof_struct_xsw_usage)
 	nameSwap := C.CString("vm.swapusage")
 	defer C.free(unsafe.Pointer(nameSwap))
-	if C.sysctlbyname(nameSwap, unsafe.Pointer(&xsw), &size, nil, 0) != 0 {
-		// Swap might be disabled or failed, just return 0s
-		return NativeMemoryMetrics{
-			Total:         totalMemory,
-			Used:          used,
-			Available:     available,
-			SwapTotal:     0,
-			SwapUsed:      0,
-			Compressed:    compressed,
-			PressureLevel: pressureLevel,
-		}, nil
+	if C.sysctlbyname(nameSwap, unsafe.Pointer(&xsw), &size, nil, 0) == 0 {
+		metrics.SwapTotal = uint64(xsw.xsu_total)
+		metrics.SwapUsed = uint64(xsw.xsu_used)
 	}
+	return metrics, nil
+}
 
-	return NativeMemoryMetrics{
-		Total:         totalMemory,
-		Used:          used,
-		Available:     available,
-		SwapTotal:     uint64(xsw.xsu_total),
-		SwapUsed:      uint64(xsw.xsu_used),
-		Compressed:    compressed,
-		PressureLevel: pressureLevel,
-	}, nil
+// getLoadAverage returns the system load averages over the last 1, 5 and 15
+// minutes, or zeros when the kernel does not give them.
+func getLoadAverage() [3]float64 {
+	var avg [3]C.double
+	var out [3]float64
+	n := int(C.getloadavg(&avg[0], 3))
+	for i := 0; i < n && i < len(out); i++ {
+		out[i] = float64(avg[i])
+	}
+	return out
 }
 
 func getNativeMemoryPressureLevel() int {

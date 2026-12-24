@@ -24,6 +24,11 @@ typedef struct {
     unsigned long long mem_total_bytes;
     unsigned long long swap_used_bytes;
     unsigned long long swap_total_bytes;
+    unsigned long long mem_compressed_bytes;
+    unsigned long long mem_uncompressed_bytes;
+    unsigned long long swap_in_bytes;
+    unsigned long long swap_out_bytes;
+    double load_avg[3];
     double total_watts;
     double package_watts;
     double cpu_watts;
@@ -166,6 +171,8 @@ type MenuBarMetricsPayload struct {
 	ThermalLevel   int            `json:"thermal_level"` // 0=nominal, 1=moderate, 2=heavy, 3=trapping, 4=sleeping
 	RDMAStatus     string         `json:"rdma_status"`
 	TotalPower     float64        `json:"total_power"`
+	// Load averages over 1, 5 and 15 minutes.
+	LoadAvg [3]float64 `json:"load_avg"`
 	// Present only in the samples that read the full sensor list; the worker
 	// keeps showing the last ones in between.
 	TempGroups []MenuBarTempGroup `json:"temp_groups,omitempty"`
@@ -700,6 +707,13 @@ func updateMenuBarFromPayload(p MenuBarMetricsPayload) {
 	cm.mem_total_bytes = C.ulonglong(p.MemMetrics.Total)
 	cm.swap_used_bytes = C.ulonglong(p.MemMetrics.SwapUsed)
 	cm.swap_total_bytes = C.ulonglong(p.MemMetrics.SwapTotal)
+	cm.mem_compressed_bytes = C.ulonglong(p.MemMetrics.Compressed)
+	cm.mem_uncompressed_bytes = C.ulonglong(p.MemMetrics.Uncompressed)
+	cm.swap_in_bytes = C.ulonglong(p.MemMetrics.SwapIns)
+	cm.swap_out_bytes = C.ulonglong(p.MemMetrics.SwapOuts)
+	for i, v := range p.LoadAvg {
+		cm.load_avg[i] = C.double(v)
+	}
 
 	cm.cpu_watts = C.double(p.CPUMetrics.CPUW)
 	cm.gpu_watts = C.double(p.GPUMetrics.Power)
@@ -886,6 +900,7 @@ func pushMenuBarMetricsToWorker(sm SocMetrics, cpuMetrics CPUMetrics, gpuMetrics
 		ThermalLevel:   int(getThermalStateLevel()),
 		RDMAStatus:     rdmaStatus,
 		TotalPower:     sm.TotalPower,
+		LoadAvg:        getLoadAverage(),
 		TempGroups:     menubarTempGroups(cpuMetrics.TempSensors, sysInfo),
 		Slow:           currentMenuBarSlowInfo(),
 	}
