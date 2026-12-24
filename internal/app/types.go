@@ -105,6 +105,11 @@ type MemoryMetrics struct {
 	SwapTotal  uint64 `json:"swap_total"`
 	SwapUsed   uint64 `json:"swap_used"`
 	Compressed uint64 `json:"compressed,omitempty"`
+	// Uncompressed is the size the compressed pages had before compression.
+	Uncompressed uint64 `json:"uncompressed,omitempty"`
+	// SwapIns and SwapOuts are bytes read from and written to swap since boot.
+	SwapIns  uint64 `json:"swap_ins,omitempty"`
+	SwapOuts uint64 `json:"swap_outs,omitempty"`
 	// PressureLevel is kern.memorystatus_vm_pressure_level: 1 Normal, 2 Warning, 4 Critical.
 	PressureLevel  int     `json:"pressure_level"`
 	PressureState  string  `json:"pressure_state"`
