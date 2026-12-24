@@ -165,6 +165,10 @@ func processOsProc(kp *C.struct_kinfo_proc, now time.Time, prevProcessTimes map[
 		vszBytes = int64(taskInfo.pti_virtual_size)
 		rawTime := uint64(taskInfo.pti_total_user) + uint64(taskInfo.pti_total_system)
 		totalTimeNs = (rawTime * numer) / denom
+	} else if stat, ok := psProcessStats[pid]; ok {
+		// Another user's process: the kernel refuses, ps has the figures.
+		rssBytes = stat.rssBytes
+		totalTimeNs = stat.cpuTimeNs
 	}
 
 	cpuPercent := computeProcessCPUPercent(totalTimeNs, now, prevState, hasPrev, startUsec)
@@ -267,6 +271,11 @@ func getAllProcesses(systemGpuPercent float64) ([]ProcessMetrics, error) {
 	// The mutex also guards procSysctlBuf, reused across ticks.
 	prevProcessTimesMutex.Lock()
 	defer prevProcessTimesMutex.Unlock()
+
+	psProcessStats = nil
+	if processesViaPS.Load() && filterPID <= 0 {
+		psProcessStats = readPSProcessStats()
+	}
 
 	if _, err := C.sysctl(&mib[0], mibLen, nil, &size, nil, 0); err != nil {
 		return nil, fmt.Errorf("sysctl size check failed: %v", err)

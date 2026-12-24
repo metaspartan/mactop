@@ -102,6 +102,7 @@ typedef struct {
     int item_spacing;
     int system_colors;
     int color_graphs;
+    int all_processes;
     char cpu_color[8];
     char gpu_color[8];
     char ane_color[8];
@@ -428,6 +429,8 @@ func applyMenuBarConfig() {
 	}
 	ccfg.system_colors = boolToInt(mbCfg.SystemColors, 1)
 	ccfg.color_graphs = boolToInt(mbCfg.ColorGraphs, 1)
+	ccfg.all_processes = boolToInt(mbCfg.AllProcesses, 1)
+	processesViaPS.Store(ccfg.all_processes != 0)
 	copyColorToCBuf(&ccfg.cpu_color, mbCfg.CPUColor)
 	copyColorToCBuf(&ccfg.gpu_color, mbCfg.GPUColor)
 	copyColorToCBuf(&ccfg.ane_color, mbCfg.ANEColor)
@@ -587,6 +590,19 @@ func GoMenuBarProcesses(out *C.menubar_proc_t, limit, order C.int, systemGPUPerc
 		copyToCChars(row.user[:], p.User)
 	}
 	return C.int(len(top))
+}
+
+// GoSaveMenuBarAllProcesses is called from ObjC with the state of the
+// "processes of all users" switch.
+//
+//export GoSaveMenuBarAllProcesses
+func GoSaveMenuBarAllProcesses(on C.int) {
+	if currentConfig.MenuBar == nil {
+		currentConfig.MenuBar = &MenuBarConfig{}
+	}
+	currentConfig.MenuBar.AllProcesses = cBoolToPtr(on)
+	processesViaPS.Store(on != 0)
+	saveConfig()
 }
 
 // GoI18nT provides direct translation lookup to Objective-C
