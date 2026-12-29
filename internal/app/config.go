@@ -68,6 +68,8 @@ type MenuBarConfig struct {
 	SystemColors    *bool  `json:"system_colors,omitempty"`    // Draw the status item and the dropdown text in black or white to suit the backdrop, as macOS does for its own items; the hex colors above are ignored. The memory bar alone keeps a color: green, yellow or red by memory pressure (default: true)
 	ColorGraphs     *bool  `json:"color_graphs,omitempty"`     // Draw the history graphs of the panel in color, one hue per thing measured, each with a light and a dark variant; off, they are drawn in the label color alone. CPU, GPU, ANE and memory take the hex colors above when system_colors is off (default: true)
 	BarOrder        string `json:"bar_order,omitempty"`
+	PanelSections   string `json:"panel_sections,omitempty"` // Sections of the dropdown panel, top to bottom, columns separated by ";" - e.g. "cpu,gpu,memory,swap;thermal,disk,network,load;power,fans". Set by dragging a section with Command held
+	PanelGraphs     string `json:"panel_graphs,omitempty"`   // History graphs of the dropdown panel in reading order, two to a row, "cpu" taking a row of its own - e.g. "cpu,gpu,ane,memory,thermal,disk,network,power,load". Set by dragging a graph with Command held
 	CPUIcon         string `json:"cpu_icon,omitempty"`
 	GPUIcon         string `json:"gpu_icon,omitempty"`
 	ANEIcon         string `json:"ane_icon,omitempty"`
@@ -209,6 +211,8 @@ func loadMenuBarConfig() MenuBarConfig {
 	if m.BarOrder != "" {
 		cfg.BarOrder = m.BarOrder
 	}
+	cfg.PanelSections = m.PanelSections
+	cfg.PanelGraphs = m.PanelGraphs
 	return cfg
 }
 

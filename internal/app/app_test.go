@@ -831,3 +831,19 @@ func TestGetTotalRAMGB(t *testing.T) {
 		t.Fatalf("getTotalRAMGB() = %d, want %d", gotGB, wantGB)
 	}
 }
+
+func TestNativeMemoryMetricsCompressorAndLoad(t *testing.T) {
+	mem, err := GetNativeMemoryMetrics()
+	if err != nil {
+		t.Fatalf("GetNativeMemoryMetrics: %v", err)
+	}
+	// Compression never makes the pages larger than they were.
+	if mem.Compressed > 0 && mem.Uncompressed < mem.Compressed {
+		t.Fatalf("uncompressed %d is below compressed %d", mem.Uncompressed, mem.Compressed)
+	}
+	for i, v := range getLoadAverage() {
+		if v < 0 {
+			t.Fatalf("load average %d is negative: %v", i, v)
+		}
+	}
+}
