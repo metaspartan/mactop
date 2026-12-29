@@ -212,8 +212,6 @@ static io_connect_t g_fanCacheConn = 0;
 static int g_fanCacheCount = -1;
 static int g_fanCacheMin[8];
 static int g_fanCacheMax[8];
-static io_connect_t g_sysPwrCacheConn = 0;
-static int g_sysPwrCacheIdx = -1;
 static io_connect_t g_smcConn = 0;
 static bool g_energyModelCpuGated = false;
 static bool g_energyModelDramGated = false;
@@ -865,8 +863,11 @@ static double statePowerBinAverage(CFDictionaryRef item) {
 }
 
 static const double kMaxPlausiblePowerWatts = 1000.0;
+// No running Mac draws less than this: a smaller reading is a rail with
+// nothing on it, not the machine.
+static const double kMinSystemPowerWatts = 0.5;
 
-// Whole-machine power, first key that reads non-zero wins:
+// Whole-machine power, first key that reads at least kMinSystemPowerWatts wins:
 //   PSTR  System Total. Laptops; reads 0 on Mac Studio.
 //   PDTR  DC-In total. Reads 0 on Mac Studio.
 //   PD0R  DC-In rail. The internal PSU's output on Mac Studio, so the
@@ -874,22 +875,16 @@ static const double kMaxPlausiblePowerWatts = 1000.0;
 //         would include battery charging) keep PSTR.
 static double readSystemPower(io_connect_t conn) {
   static const char *keys[] = {"PSTR", "PDTR", "PD0R"};
-  if (g_sysPwrCacheConn == conn && g_sysPwrCacheIdx >= 0) {
-    double w = SMCGetFloatValue(conn, keys[g_sysPwrCacheIdx]);
-    if (w > 0 && w <= kMaxPlausiblePowerWatts)
-      return w;
-    g_sysPwrCacheIdx = -1;
-  }
+  // The order is applied on every read. A key remembered from one bad PSTR
+  // read on the adapter was PDTR, which on battery reads a hair above zero
+  // and so held on: the total fell to the sum of the components.
   for (int scaledOnly = 1; scaledOnly >= 0; scaledOnly--) {
     for (size_t i = 0; i < sizeof(keys) / sizeof(keys[0]); i++) {
       if (scaledOnly && !SMCKeyTypeIsScaled(conn, keys[i]))
         continue;
       double w = SMCGetFloatValue(conn, keys[i]);
-      if (w > 0 && w <= kMaxPlausiblePowerWatts) {
-        g_sysPwrCacheConn = conn;
-        g_sysPwrCacheIdx = (int)i;
+      if (w >= kMinSystemPowerWatts && w <= kMaxPlausiblePowerWatts)
         return w;
-      }
     }
   }
   return 0;
@@ -5055,8 +5050,6 @@ void cleanupIOReport() {
   g_cachedGpuTemp = 0.0f;
   g_fanCacheConn = 0;
   g_fanCacheCount = -1;
-  g_sysPwrCacheConn = 0;
-  g_sysPwrCacheIdx = -1;
   if (g_channels != NULL) {
     CFRelease(g_channels);
     g_channels = NULL;
