@@ -102,6 +102,7 @@ typedef struct {
     int item_spacing;
     int system_colors;
     int color_graphs;
+    int show_averages;
     char cpu_color[8];
     char gpu_color[8];
     char ane_color[8];
@@ -428,6 +429,7 @@ func applyMenuBarConfig() {
 	}
 	ccfg.system_colors = boolToInt(mbCfg.SystemColors, 1)
 	ccfg.color_graphs = boolToInt(mbCfg.ColorGraphs, 1)
+	ccfg.show_averages = boolToInt(mbCfg.ShowAverages, 1)
 	copyColorToCBuf(&ccfg.cpu_color, mbCfg.CPUColor)
 	copyColorToCBuf(&ccfg.gpu_color, mbCfg.GPUColor)
 	copyColorToCBuf(&ccfg.ane_color, mbCfg.ANEColor)
@@ -587,6 +589,18 @@ func GoMenuBarProcesses(out *C.menubar_proc_t, limit, order C.int, systemGPUPerc
 		copyToCChars(row.user[:], p.User)
 	}
 	return C.int(len(top))
+}
+
+// GoSaveMenuBarShowAverages is called from ObjC with the state of the
+// "averages on graphs" switch.
+//
+//export GoSaveMenuBarShowAverages
+func GoSaveMenuBarShowAverages(on C.int) {
+	if currentConfig.MenuBar == nil {
+		currentConfig.MenuBar = &MenuBarConfig{}
+	}
+	currentConfig.MenuBar.ShowAverages = cBoolToPtr(on)
+	saveConfig()
 }
 
 // GoI18nT provides direct translation lookup to Objective-C
