@@ -352,9 +352,12 @@ static CGFloat panelColumnWidth(void) {
 // Height of one history graph. The configured height is used unless the
 // panel would then be taller than the screen; layoutPanel lowers it to fit.
 static CGFloat g_panelSparkHeight = 0;
+// The line of averages under a graph's title; a graph is this much taller
+// than the configured height, so that the plot keeps its own.
+static const CGFloat kChartStatsH = 14;
 static CGFloat panelSparkHeight(void) {
   return g_panelSparkHeight > 0 ? g_panelSparkHeight
-                                : (CGFloat)g_config.sparkline_height;
+                                : (CGFloat)g_config.sparkline_height + kChartStatsH;
 }
 static CGFloat panelSparkWidth(void) {
   return floor((panelContentWidth() - 2 * kPanelRowInset - kPanelColGap) / 2.0);
@@ -3236,6 +3239,104 @@ static double chartEasedMax(double shown, double target) {
   return shown + (target - shown) * 0.2;
 }
 
+// The span of the short average beside the one over the whole window.
+static const double kChartShortAverageSeconds = 30;
+
+// Mean of a series over the last `window` seconds up to the newest sample,
+// each sample weighted by the interval that ended at it, so a change of the
+// sampling interval does not tilt the figure. `covered` receives the time
+// the samples actually span, which is less than asked for until the history
+// has filled.
+static double historyAverage(int series, double window, double *covered) {
+  *covered = 0;
+  if (g_historyCount == 0)
+    return 0;
+  double from = g_historyTime[historySlot(g_historyCount - 1)] - window;
+  double sum = 0, span = 0;
+  for (int i = g_historyCount - 1; i > 0; i--) {
+    int slot = historySlot(i);
+    double t = g_historyTime[slot];
+    if (t <= from)
+      break;
+    double dt = t - MAX(from, g_historyTime[historySlot(i - 1)]);
+    sum += g_history[series][slot] * dt;
+    span += dt;
+  }
+  if (span <= 0)
+    return historyLatest(series);
+  *covered = span;
+  return sum / span;
+}
+
+static NSString *chartAverageValue(double value, chart_unit_t unit) {
+  switch (unit) {
+  // The axis has room for round figures only; an average is read closer.
+  case ChartUnitWatts:
+    return [NSString stringWithFormat:@"%.1f W", value];
+  case ChartUnitGigabytes:
+    return [NSString stringWithFormat:@"%.1f GB", value];
+  default:
+    return chartAxisLabel(value, unit);
+  }
+}
+
+static NSString *chartSpanText(double seconds) {
+  long s = lround(seconds);
+  return s < 60 ? [NSString stringWithFormat:@"%lds", s]
+                : [NSString stringWithFormat:@"%ldm", lround(s / 60.0)];
+}
+
+// "\u00D8 30s  23% \u00B7 1.8 GHz": the average of the line, and of the dashed
+// one when `secondary` is given. The span named is the one averaged, so a
+// window of 30 minutes reads "12m" while only that much has been collected.
+static NSString *chartAverageText(int primary, chart_unit_t unit,
+                                  int secondary, chart_unit_t altUnit,
+                                  double window) {
+  double covered = 0;
+  double value = historyAverage(primary, window, &covered);
+  NSMutableString *text = [NSMutableString
+      stringWithFormat:@"\u00D8 %@  %@",
+                       chartSpanText(covered > 0 ? covered : window),
+                       chartAverageValue(value, unit)];
+  if (secondary != kNoSeries)
+    [text appendFormat:@" \u00B7 %@",
+                       chartAverageValue(
+                           historyAverage(secondary, window, &covered),
+                           altUnit)];
+  return text;
+}
+
+// The averages over the last 30 seconds, at the left of the plot, and over
+// the history window, at its right. Where both lines' figures do not fit
+// side by side, those of the dashed one are left out.
+static void drawHistoryAverages(int primary, int secondary,
+                                chart_scale_t scale, BOOL hasAlt, CGFloat x0,
+                                CGFloat x1, CGFloat y) {
+  if (g_historyCount == 0)
+    return;
+  NSDictionary *attrs = @{
+    NSFontAttributeName :
+        [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightMedium],
+    NSForegroundColorAttributeName : menuBarLabelColor()
+  };
+  chart_unit_t altUnit = hasAlt ? scale.altUnit : scale.unit;
+  NSString *recent = nil, *whole = nil;
+  CGFloat recentW = 0, wholeW = 0;
+  for (int pass = 0; pass < 2; pass++) {
+    int second = pass == 0 ? secondary : kNoSeries;
+    recent = chartAverageText(primary, scale.unit, second, altUnit,
+                              kChartShortAverageSeconds);
+    whole = chartAverageText(primary, scale.unit, second, altUnit,
+                             historyWindowSeconds());
+    recentW = [recent sizeWithAttributes:attrs].width;
+    wholeW = [whole sizeWithAttributes:attrs].width;
+    if (recentW + wholeW + 8 <= x1 - x0)
+      break;
+  }
+  [recent drawAtPoint:NSMakePoint(x0, y) withAttributes:attrs];
+  [whole drawAtPoint:NSMakePoint(x1 - wholeW, y) withAttributes:attrs];
+}
+
 // One history graph. `secondary` is an optional second series drawn as a
 // dashed line with no fill, in `secondaryColor` - or, with none given, in the
 // ink of the text: a second measure of the same thing, such as its clock,
@@ -3246,8 +3347,8 @@ static double chartEasedMax(double shown, double target) {
 // `legend` and `secondaryLegend` then name the two
 // next to a sample of each line. A dot marks the current value of each series
 // at the right edge of the plot, against the scale printed beside it: the
-// graph carries no numeric readout of its own, the figures are in the rows
-// above.
+// current figures are in the rows above; under the title the graph gives the
+// averages of its lines.
 static void drawHistory(MactopChartView *view, NSSize size, int primary,
                         int secondary, NSColor *seriesColor,
                         NSColor *secondaryColor, NSString *label,
@@ -3274,7 +3375,8 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
   };
   CGFloat axisGap = kChartAxisGap;
   CGFloat padL = 4, padR = scale.bare ? kChartBarePadR : chartGutterWidth();
-  CGFloat padT = 22, padB = 6;
+  CGFloat titleH = 22;
+  CGFloat padT = titleH + kChartStatsH, padB = 6;
   NSRect chart = NSMakeRect(padL, padB, w - padL - padR, h - padT - padB);
   double end = historyShownTime();
 
@@ -3433,8 +3535,10 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
     NSFontAttributeName : labelFont,
     NSForegroundColorAttributeName : colored ? menuBarLabelColor() : color
   };
-  [label drawAtPoint:NSMakePoint(padL + 2, h - padT + 2)
+  [label drawAtPoint:NSMakePoint(padL + 2, h - titleH + 2)
       withAttributes:labelAttrs];
+  drawHistoryAverages(primary, secondary, scale, hasAlt, padL + 2, w - 4,
+                      h - padT + 1);
 
   // Legend, right-aligned on the title row: a sample of each line followed
   // by its name, then a swatch and a name for the band and for every layer
@@ -3487,7 +3591,7 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
   if (legendW >
       w - 4 - (padL + 2 + [label sizeWithAttributes:labelAttrs].width + 10))
     return;
-  CGFloat rowY = h - padT + 4;
+  CGFloat rowY = h - titleH + 4;
   CGFloat lineY = rowY + 7;
   CGFloat x = w - 4;
   for (NSInteger i = (NSInteger)entries.count - 1; i >= 0; i--) {
@@ -4175,7 +4279,8 @@ static void layoutPanel(void) {
   CGFloat fitting = floor(room / MAX((NSInteger)1, sparkRows)) -
                     2 * kPanelSparkPadY;
   g_panelSparkHeight =
-      MAX(40, MIN((CGFloat)g_config.sparkline_height, fitting));
+      MAX(40 + kChartStatsH,
+          MIN((CGFloat)g_config.sparkline_height + kChartStatsH, fitting));
   CGFloat sparkH = panelSparkHeight() + 2 * kPanelSparkPadY;
   CGFloat totalH = kPanelPad + kPanelHeaderH + 9 + columnsH + kPanelSectionGap +
                    kPanelRowH + sparkRows * sparkH + 9 + kPanelActionH +
