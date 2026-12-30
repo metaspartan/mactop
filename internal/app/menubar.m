@@ -110,6 +110,7 @@ typedef struct {
   int item_spacing;
   int system_colors;
   int color_graphs;
+  int show_averages;
   char cpu_color[8];
   char gpu_color[8];
   char ane_color[8];
@@ -123,6 +124,7 @@ typedef struct {
   char power_icon[48];
 } menubar_config_t;
 
+extern void GoSaveMenuBarShowAverages(int on);
 extern void GoSaveMenuBarConfig(
                                 int sparklineWidth, int sparklineHeight,
                                 int showCPU, int showGPU, int showANE,
@@ -175,6 +177,7 @@ static menubar_config_t g_config = {
     .item_spacing = 6,
     .system_colors = 1,
     .color_graphs = 1,
+    .show_averages = 1,
     .cpu_color = "",
     .gpu_color = "",
     .ane_color = "",
@@ -352,12 +355,15 @@ static CGFloat panelColumnWidth(void) {
 // Height of one history graph. The configured height is used unless the
 // panel would then be taller than the screen; layoutPanel lowers it to fit.
 static CGFloat g_panelSparkHeight = 0;
-// The line of averages under a graph's title; a graph is this much taller
-// than the configured height, so that the plot keeps its own.
-static const CGFloat kChartStatsH = 14;
+// The line of averages under a graph's title, when it is on; a graph is then
+// this much taller than the configured height, so that the plot keeps its own.
+static CGFloat chartStatsHeight(void) {
+  return g_config.show_averages != 0 ? 14 : 0;
+}
 static CGFloat panelSparkHeight(void) {
   return g_panelSparkHeight > 0 ? g_panelSparkHeight
-                                : (CGFloat)g_config.sparkline_height + kChartStatsH;
+                                : (CGFloat)g_config.sparkline_height +
+                                      chartStatsHeight();
 }
 static CGFloat panelSparkWidth(void) {
   return floor((panelContentWidth() - 2 * kPanelRowInset - kPanelColGap) / 2.0);
@@ -898,6 +904,7 @@ static NSColor *headerColor(void) { return menuBarLabelColor(); }
 @property(strong) NSSwitch *tempFansCheck;
 @property(strong) NSSwitch *systemColorsCheck;
 @property(strong) NSSwitch *colorGraphsCheck;
+@property(strong) NSSwitch *averagesCheck;
 @property(strong) NSTextField *coresLabel;
 @property(strong) NSTextField *gpuAreaLabel;
 @property(strong) NSSlider *spacingSlider;
@@ -1526,6 +1533,15 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
                                 outLabel:NULL];
   ccy += rowH;
   [self addCardDividerTo:colorCard atY:ccy width:colorCardW];
+  _averagesCheck = [self addSwitchRow:@"Menu_ShowAverages"
+                               symbol:@"number"
+                               indent:0
+                                   to:colorCard
+                                  atY:ccy
+                                width:colorCardW
+                             outLabel:NULL];
+  ccy += rowH;
+  [self addCardDividerTo:colorCard atY:ccy width:colorCardW];
   ccy += 10;
 
   CGFloat chipW = floor((colorCardW - 28) / 5.0);
@@ -1650,6 +1666,7 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
   g_config.history_minutes = 5;
   g_config.system_colors = 1;
   g_config.color_graphs = 1;
+  g_config.show_averages = 1;
   g_config.cpu_color[0] = '\0';
   g_config.gpu_color[0] = '\0';
   g_config.ane_color[0] = '\0';
@@ -1701,6 +1718,8 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
       useSystemColors() ? NSControlStateValueOn : NSControlStateValueOff;
   _colorGraphsCheck.state =
       useColorGraphs() ? NSControlStateValueOn : NSControlStateValueOff;
+  _averagesCheck.state = g_config.show_averages != 0 ? NSControlStateValueOn
+                                                     : NSControlStateValueOff;
   _coresCheck.enabled = g_config.show_cpu != 0;
   _coresLabel.textColor = g_config.show_cpu != 0
                               ? [NSColor labelColor]
@@ -1769,6 +1788,7 @@ static void selectIconPopup(NSPopUpButton *popup, const char *rawValue,
                                 : [NSColor disabledControlTextColor];
   g_config.system_colors = _systemColorsCheck.state == NSControlStateValueOn;
   g_config.color_graphs = _colorGraphsCheck.state == NSControlStateValueOn;
+  g_config.show_averages = _averagesCheck.state == NSControlStateValueOn;
   _coresCheck.enabled = g_config.show_cpu != 0;
   _coresLabel.textColor = g_config.show_cpu != 0
                               ? [NSColor labelColor]
@@ -3273,8 +3293,6 @@ static NSString *chartAverageValue(double value, chart_unit_t unit) {
   // The axis has room for round figures only; an average is read closer.
   case ChartUnitWatts:
     return [NSString stringWithFormat:@"%.1f W", value];
-  case ChartUnitGigabytes:
-    return [NSString stringWithFormat:@"%.1f GB", value];
   default:
     return chartAxisLabel(value, unit);
   }
@@ -3286,55 +3304,79 @@ static NSString *chartSpanText(double seconds) {
                 : [NSString stringWithFormat:@"%ldm", lround(s / 60.0)];
 }
 
+// How the figures of a graph's averages are written: the words in the colour
+// of the text, each number in the colour of the line it is an average of.
+typedef struct {
+  NSDictionary *words;
+  NSDictionary *first;
+  NSDictionary *second;
+} chart_average_style_t;
+
 // "\u00D8 30s  23% \u00B7 1.8 GHz": the average of the line, and of the dashed
 // one when `secondary` is given. The span named is the one averaged, so a
 // window of 30 minutes reads "12m" while only that much has been collected.
-static NSString *chartAverageText(int primary, chart_unit_t unit,
-                                  int secondary, chart_unit_t altUnit,
-                                  double window) {
+static NSAttributedString *chartAverageText(int primary, chart_unit_t unit,
+                                            int secondary,
+                                            chart_unit_t altUnit,
+                                            double window,
+                                            chart_average_style_t style) {
   double covered = 0;
   double value = historyAverage(primary, window, &covered);
-  NSMutableString *text = [NSMutableString
-      stringWithFormat:@"\u00D8 %@  %@",
-                       chartSpanText(covered > 0 ? covered : window),
-                       chartAverageValue(value, unit)];
-  if (secondary != kNoSeries)
-    [text appendFormat:@" \u00B7 %@",
-                       chartAverageValue(
-                           historyAverage(secondary, window, &covered),
-                           altUnit)];
+  NSMutableAttributedString *text = [[NSMutableAttributedString alloc] init];
+  void (^add)(NSString *, NSDictionary *) =
+      ^(NSString *part, NSDictionary *attrs) {
+        [text appendAttributedString:[[NSAttributedString alloc]
+                                         initWithString:part
+                                             attributes:attrs]];
+      };
+  add([NSString stringWithFormat:@"\u00D8 %@  ",
+                                 chartSpanText(covered > 0 ? covered : window)],
+      style.words);
+  add(chartAverageValue(value, unit), style.first);
+  if (secondary != kNoSeries) {
+    add(@" \u00B7 ", style.words);
+    add(chartAverageValue(historyAverage(secondary, window, &covered), altUnit),
+        style.second);
+  }
   return text;
 }
 
-// The averages over the last 30 seconds, at the left of the plot, and over
-// the history window, at its right. Where both lines' figures do not fit
-// side by side, those of the dashed one are left out.
+// The average over the history window from `wholeX`, that of the last 30
+// seconds from `recentX`, neither reaching past `maxX`. Where both lines'
+// figures do not fit, those of the dashed one are left out; a short text
+// that would still run past the edge is moved left to end there.
 static void drawHistoryAverages(int primary, int secondary,
-                                chart_scale_t scale, BOOL hasAlt, CGFloat x0,
-                                CGFloat x1, CGFloat y) {
+                                chart_scale_t scale, BOOL hasAlt,
+                                NSColor *color, NSColor *color2,
+                                CGFloat wholeX, CGFloat recentX, CGFloat maxX,
+                                CGFloat y) {
   if (g_historyCount == 0)
     return;
-  NSDictionary *attrs = @{
-    NSFontAttributeName :
-        [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightMedium],
-    NSForegroundColorAttributeName : menuBarLabelColor()
+  NSDictionary * (^inColor)(NSColor *) = ^(NSColor *c) {
+    return @{
+      NSFontAttributeName :
+          [NSFont monospacedDigitSystemFontOfSize:10 weight:NSFontWeightMedium],
+      NSForegroundColorAttributeName : c
+    };
   };
+  chart_average_style_t style = {inColor(menuBarLabelColor()), inColor(color),
+                                 inColor(color2)};
   chart_unit_t altUnit = hasAlt ? scale.altUnit : scale.unit;
-  NSString *recent = nil, *whole = nil;
+  NSAttributedString *recent = nil, *whole = nil;
   CGFloat recentW = 0, wholeW = 0;
   for (int pass = 0; pass < 2; pass++) {
     int second = pass == 0 ? secondary : kNoSeries;
     recent = chartAverageText(primary, scale.unit, second, altUnit,
-                              kChartShortAverageSeconds);
+                              kChartShortAverageSeconds, style);
     whole = chartAverageText(primary, scale.unit, second, altUnit,
-                             historyWindowSeconds());
-    recentW = [recent sizeWithAttributes:attrs].width;
-    wholeW = [whole sizeWithAttributes:attrs].width;
-    if (recentW + wholeW + 8 <= x1 - x0)
+                             historyWindowSeconds(), style);
+    recentW = recent.size.width;
+    wholeW = whole.size.width;
+    if (wholeX + wholeW + 8 <= MIN(recentX, maxX - recentW))
       break;
   }
-  [recent drawAtPoint:NSMakePoint(x0, y) withAttributes:attrs];
-  [whole drawAtPoint:NSMakePoint(x1 - wholeW, y) withAttributes:attrs];
+  [whole drawAtPoint:NSMakePoint(wholeX, y)];
+  [recent drawAtPoint:NSMakePoint(MIN(recentX, maxX - recentW), y)];
 }
 
 // One history graph. `secondary` is an optional second series drawn as a
@@ -3376,7 +3418,7 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
   CGFloat axisGap = kChartAxisGap;
   CGFloat padL = 4, padR = scale.bare ? kChartBarePadR : chartGutterWidth();
   CGFloat titleH = 22;
-  CGFloat padT = titleH + kChartStatsH, padB = 6;
+  CGFloat padT = titleH + chartStatsHeight(), padB = 6;
   NSRect chart = NSMakeRect(padL, padB, w - padL - padR, h - padT - padB);
   double end = historyShownTime();
 
@@ -3537,8 +3579,19 @@ static void drawHistory(MactopChartView *view, NSSize size, int primary,
   };
   [label drawAtPoint:NSMakePoint(padL + 2, h - titleH + 2)
       withAttributes:labelAttrs];
-  drawHistoryAverages(primary, secondary, scale, hasAlt, padL + 2, w - 4,
-                      h - padT + 1);
+  if (g_config.show_averages != 0) {
+    // Each starts where the time it covers does: the window's at the left
+    // edge of the plot, the last 30 seconds' at the split of the axis.
+    // A line drawn in ink has its figure written like the words.
+    drawHistoryAverages(
+        primary, secondary, scale, hasAlt,
+        colored && (seriesColor || byPressure) ? color : menuBarLabelColor(),
+        colored && secondaryColor ? secondaryColor : menuBarLabelColor(),
+        NSMinX(chart),
+        NSMaxX(chart) -
+            historyAxisOffset(axis, end - kChartShortAverageSeconds),
+        w - 4, h - padT + 1);
+  }
 
   // Legend, right-aligned on the title row: a sample of each line followed
   // by its name, then a swatch and a name for the band and for every layer
@@ -3685,6 +3738,7 @@ static void persistConfig(void) {
             g_config.gpu_color, g_config.ane_color, g_config.mem_color,
             g_config.label_color, g_config.cpu_icon, g_config.gpu_icon,
             g_config.ane_icon, g_config.mem_icon, g_config.power_icon);
+        GoSaveMenuBarShowAverages(g_config.show_averages);
       });
 }
 
@@ -4279,8 +4333,9 @@ static void layoutPanel(void) {
   CGFloat fitting = floor(room / MAX((NSInteger)1, sparkRows)) -
                     2 * kPanelSparkPadY;
   g_panelSparkHeight =
-      MAX(40 + kChartStatsH,
-          MIN((CGFloat)g_config.sparkline_height + kChartStatsH, fitting));
+      MAX(40 + chartStatsHeight(),
+          MIN((CGFloat)g_config.sparkline_height + chartStatsHeight(),
+              fitting));
   CGFloat sparkH = panelSparkHeight() + 2 * kPanelSparkPadY;
   CGFloat totalH = kPanelPad + kPanelHeaderH + 9 + columnsH + kPanelSectionGap +
                    kPanelRowH + sparkRows * sparkH + 9 + kPanelActionH +
