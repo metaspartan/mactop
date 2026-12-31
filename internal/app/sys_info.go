@@ -24,11 +24,12 @@ var (
 )
 
 type VolumeInfo struct {
-	Name      string
-	Total     float64
-	Used      float64
-	Available float64
-	UsedPct   float64
+	Name       string
+	Mountpoint string
+	Total      float64
+	Used       float64
+	Available  float64
+	UsedPct    float64
 }
 
 func getVolumes() []VolumeInfo {
@@ -82,11 +83,12 @@ func getVolumes() []VolumeInfo {
 			name = name[:12]
 		}
 		volumes = append(volumes, VolumeInfo{
-			Name:      name,
-			Total:     float64(usage.Total) / 1e9,
-			Used:      float64(usage.Used) / 1e9,
-			Available: float64(usage.Free) / 1e9,
-			UsedPct:   usage.UsedPercent,
+			Name:       name,
+			Mountpoint: p.Mountpoint,
+			Total:      float64(usage.Total) / 1e9,
+			Used:       float64(usage.Used) / 1e9,
+			Available:  float64(usage.Free) / 1e9,
+			UsedPct:    usage.UsedPercent,
 		})
 	}
 	return volumes

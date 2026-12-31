@@ -69,6 +69,7 @@ func startPrometheusServer(listen string) {
 	registry.MustRegister(listeningPortsTotal)
 	registry.MustRegister(listeningPortsExternal)
 	registry.MustRegister(listeningPortsByProto)
+	registry.MustRegister(newHostCollector())
 
 	initializePrometheusSeries(getSOCInfo())
 
