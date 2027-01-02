@@ -494,7 +494,7 @@ func calculateMaxWidths(availableWidth int) map[string]int {
 		"USER": 8,
 		"VIRT": 6,
 		"RES":  6,
-		"CPU":  6,
+		"CPU":  7,
 		"GPU":  6,
 		"MEM":  5,
 		"TIME": 11,
